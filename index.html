@@ -678,7 +678,7 @@
     const RING_CIRCUMFERENCE = 2 * Math.PI * 106;
     const HEARTBEAT_MS = 60 * 1000;
     const STALE_GUARD_MS = 10 * 60 * 1000;
-    const LOCAL_STORAGE_KEY = "zaker_live_v4_state";
+    const LOCAL_STORAGE_PREFIX = "zaker_live_v5_user_";
 
     const DEFAULT_ROOMS = [
       { id: "room-general", name: "غرفة المذاكرة العامة", subject: "مذاكرة عامة", emoji: "📚", code: "GENERAL" },
@@ -762,9 +762,6 @@
     let previousRank = null;
     let previousLevel = null;
     let lastChallengesRenderSig = "";
-    let localPomoCount = 0;
-    let localJoinedRoom = false;
-    let localStudiedAtNight = false;
 
     // Intervals & Subscriptions
     let uiInterval = null;
@@ -860,9 +857,39 @@
         totalSeconds: 0,
         dailyGoalMinutes: 120,
         xp: 0,
+        pomoDate: getTodayKey(),
+        pomoCount: 0,
+        joinedRoom: false,
+        studiedAtNight: false,
         unlockedBadges: [],
         claimedChallenges: {}
       };
+    }
+
+    function resetTransientState() {
+      isRunning = false;
+      segmentStartMs = null;
+      syncedStartMs = null;
+      sessionAccumulatedSecs = 0;
+      pomoPhase = "work";
+      pomoRemainingSecs = pomoWorkMins * 60;
+      activeRoomId = null;
+      roomChatMessages = [];
+      userSessions = [];
+      allUsersMap.clear();
+      customRooms = [];
+      previousRank = null;
+      previousLevel = null;
+      lastChallengesRenderSig = "";
+
+      if (heartbeatInterval) { clearInterval(heartbeatInterval); heartbeatInterval = null; }
+      if (uiInterval) { clearInterval(uiInterval); uiInterval = null; }
+      if (demoBotInterval) { clearInterval(demoBotInterval); demoBotInterval = null; }
+
+      const insideEl = document.getElementById("room-inside-section");
+      const lobbyEl = document.getElementById("rooms-lobby-section");
+      if (insideEl) insideEl.classList.add("hidden");
+      if (lobbyEl) lobbyEl.classList.remove("hidden");
     }
 
     function copyTextFallback(text) {
@@ -1082,25 +1109,32 @@
     // =========================================================================
     // 5. LOCAL STORAGE & DEMO PEERS ENGINE
     // =========================================================================
-    function saveLocalState() {
+    function getUserStorageKey(uid = currentUserUid) {
+      return `${LOCAL_STORAGE_PREFIX}${uid || "guest"}`;
+    }
+
+    function saveLocalState(uid = currentUserUid) {
+      if (!uid || !userProfile || userProfile.uid !== uid) return;
       try {
         const payload = {
+          uid,
           profile: userProfile,
           sessions: userSessions.slice(0, 30),
-          customRooms,
-          localPomoCount,
-          localJoinedRoom,
-          localStudiedAtNight
+          customRooms: isCloudMode ? [] : customRooms
         };
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(payload));
+        localStorage.setItem(getUserStorageKey(uid), JSON.stringify(payload));
       } catch (_) {}
     }
 
-    function loadLocalState() {
+    function loadLocalState(uid = currentUserUid) {
+      if (!uid) return null;
       try {
-        const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+        const raw = localStorage.getItem(getUserStorageKey(uid));
         if (!raw) return null;
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        // Ensure strict account isolation: never load another UID's cached state
+        if (!parsed || !parsed.profile || parsed.profile.uid !== uid) return null;
+        return parsed;
       } catch (_) {
         return null;
       }
@@ -1213,6 +1247,7 @@
             isStudying: false,
             studyingSince: null,
             lastHeartbeat: Date.now(),
+            roomId: null,
             todayDate,
             todaySeconds: d.todayDate === todayDate ? (Number(d.todaySeconds) || 0) : 0,
             weekId,
@@ -1220,10 +1255,14 @@
             totalSeconds: Number(d.totalSeconds) || 0,
             dailyGoalMinutes: Number(d.dailyGoalMinutes) || 120,
             xp: Number(d.xp) || 0,
-            unlockedBadges: Array.isArray(d.unlockedBadges) ? d.unlockedBadges : [],
-            claimedChallenges: d.claimedChallenges && typeof d.claimedChallenges === "object" ? d.claimedChallenges : {}
+            pomoDate: todayDate,
+            pomoCount: d.pomoDate === todayDate ? (Number(d.pomoCount) || 0) : 0,
+            joinedRoom: Boolean(d.joinedRoom),
+            studiedAtNight: Boolean(d.studiedAtNight),
+            unlockedBadges: Array.isArray(d.unlockedBadges) ? [...d.unlockedBadges] : [],
+            claimedChallenges: d.claimedChallenges && typeof d.claimedChallenges === "object" ? { ...d.claimedChallenges } : {}
           };
-          userSessions = Array.isArray(d.recentSessions) ? d.recentSessions : [];
+          userSessions = Array.isArray(d.recentSessions) ? [...d.recentSessions] : [];
           await setDoc(ref, {
             name: userProfile.name,
             email: userProfile.email,
@@ -1231,10 +1270,13 @@
             isStudying: false,
             studyingSince: null,
             lastHeartbeat: userProfile.lastHeartbeat,
+            roomId: null,
             todayDate,
             todaySeconds: userProfile.todaySeconds,
             weekId,
-            weekSeconds: userProfile.weekSeconds
+            weekSeconds: userProfile.weekSeconds,
+            pomoDate: todayDate,
+            pomoCount: userProfile.pomoCount
           }, { merge: true });
         } else {
           userProfile = base;
@@ -1242,12 +1284,39 @@
           await setDoc(ref, { ...userProfile, recentSessions: [], createdAt: serverTimestamp() });
         }
       } catch (err) {
-        console.warn("Could not read Firestore user profile, falling back to local cache:", err);
-        const cached = loadLocalState();
-        userProfile = cached?.profile ? { ...base, ...cached.profile, uid: fbUser.uid, name: fbUser.displayName || cached.profile.name, photoURL: fbUser.photoURL || "" } : base;
-        userSessions = cached?.sessions || [];
-        showToast("تم تسجيل الدخول بجوجل (تحقق من قواعد Firestore للمزامنة)", "amber");
+        console.warn("Could not read Firestore user profile, falling back to per-account local cache:", err);
+        const cached = loadLocalState(fbUser.uid);
+        if (cached && cached.profile) {
+          const p = cached.profile;
+          userProfile = {
+            ...base,
+            ...p,
+            uid: fbUser.uid,
+            name: fbUser.displayName || p.name || base.name,
+            email: fbUser.email || p.email || "",
+            photoURL: fbUser.photoURL || p.photoURL || "",
+            isStudying: false,
+            studyingSince: null,
+            roomId: null,
+            todayDate,
+            todaySeconds: p.todayDate === todayDate ? (Number(p.todaySeconds) || 0) : 0,
+            weekId,
+            weekSeconds: p.weekId === weekId ? (Number(p.weekSeconds) || 0) : 0,
+            pomoDate: todayDate,
+            pomoCount: p.pomoDate === todayDate ? (Number(p.pomoCount) || 0) : 0,
+            unlockedBadges: Array.isArray(p.unlockedBadges) ? [...p.unlockedBadges] : [],
+            claimedChallenges: p.claimedChallenges && typeof p.claimedChallenges === "object" ? { ...p.claimedChallenges } : {}
+          };
+          userSessions = Array.isArray(cached.sessions) ? [...cached.sessions] : [];
+        } else {
+          userProfile = base;
+          userSessions = [];
+        }
+        showToast("تم تسجيل الدخول بجوجل (تحقق من قواعد Firestore للمزامنة السحابية)", "amber");
       }
+
+      allUsersMap.set(userProfile.uid, userProfile);
+      saveLocalState(fbUser.uid);
     }
 
     function attachCloudListeners() {
@@ -1292,10 +1361,11 @@
 
     function startDemoSession() {
       detachCloudListeners();
+      resetTransientState();
       isCloudMode = false;
       currentUserUid = "demo-user";
 
-      const saved = loadLocalState();
+      const saved = loadLocalState("demo-user");
       const todayDate = getTodayKey();
       const weekId = getWeekKey();
 
@@ -1308,6 +1378,7 @@
           isStudying: false,
           studyingSince: null,
           lastHeartbeat: Date.now(),
+          roomId: null,
           todayDate,
           todaySeconds: p.todayDate === todayDate ? (Number(p.todaySeconds) || 0) : 0,
           weekId,
@@ -1315,22 +1386,21 @@
           totalSeconds: Number(p.totalSeconds) || 0,
           dailyGoalMinutes: Number(p.dailyGoalMinutes) || 120,
           xp: Number(p.xp) || 0,
-          unlockedBadges: Array.isArray(p.unlockedBadges) ? p.unlockedBadges : [],
-          claimedChallenges: p.claimedChallenges && typeof p.claimedChallenges === "object" ? p.claimedChallenges : {}
+          pomoDate: todayDate,
+          pomoCount: p.pomoDate === todayDate ? (Number(p.pomoCount) || 0) : 0,
+          joinedRoom: Boolean(p.joinedRoom),
+          studiedAtNight: Boolean(p.studiedAtNight),
+          unlockedBadges: Array.isArray(p.unlockedBadges) ? [...p.unlockedBadges] : [],
+          claimedChallenges: p.claimedChallenges && typeof p.claimedChallenges === "object" ? { ...p.claimedChallenges } : {}
         };
-        userSessions = Array.isArray(saved.sessions) ? saved.sessions : [];
-        customRooms = Array.isArray(saved.customRooms) ? saved.customRooms : [];
-        localPomoCount = Number(saved.localPomoCount) || 0;
-        localJoinedRoom = Boolean(saved.localJoinedRoom);
-        localStudiedAtNight = Boolean(saved.localStudiedAtNight);
+        userSessions = Array.isArray(saved.sessions) ? [...saved.sessions] : [];
+        customRooms = Array.isArray(saved.customRooms) ? [...saved.customRooms] : [];
       } else {
         userProfile = createEmptyProfile("demo-user", "طالب مجتهد", "demo@zakerlive.app", "");
         userSessions = [];
         customRooms = [];
       }
 
-      activeRoomId = null;
-      userProfile.roomId = null;
       seedDemoUsers();
       updateSyncBadgeUI();
       document.getElementById("auth-screen").classList.add("hidden");
@@ -1380,13 +1450,16 @@
       if (isRunning) await pauseTimer(true);
       if (activeRoomId) await leaveCurrentRoom(true);
       detachCloudListeners();
-      if (uiInterval) { clearInterval(uiInterval); uiInterval = null; }
-      if (demoBotInterval) { clearInterval(demoBotInterval); demoBotInterval = null; }
 
       if (isCloudMode && fbAuth) {
         try { await signOut(fbAuth); } catch (_) {}
       }
+
       isCloudMode = false;
+      currentUserUid = null;
+      resetTransientState();
+      userProfile = createEmptyProfile("guest", "طالب مجتهد", "", "");
+
       closeModal("profile-modal");
       document.getElementById("auth-screen").classList.remove("hidden");
       showToast("تم تسجيل الخروج بنجاح", "info");
@@ -1431,6 +1504,10 @@
         userProfile.todayDate = todayDate;
         userProfile.todaySeconds = 0;
       }
+      if (userProfile.pomoDate !== todayDate) {
+        userProfile.pomoDate = todayDate;
+        userProfile.pomoCount = 0;
+      }
       if (userProfile.weekId !== weekId) {
         userProfile.weekId = weekId;
         userProfile.weekSeconds = 0;
@@ -1456,7 +1533,7 @@
 
       const now = Date.now();
       const hour = new Date().getHours();
-      if (hour >= 0 && hour < 5) localStudiedAtNight = true;
+      if (hour >= 0 && hour < 5) userProfile.studiedAtNight = true;
 
       const subject = document.getElementById("subject-input").value.trim() || "مذاكرة عامة";
       isRunning = true;
@@ -1472,7 +1549,8 @@
           isStudying: true,
           studyingSince: now,
           lastHeartbeat: now,
-          subject
+          subject,
+          studiedAtNight: userProfile.studiedAtNight
         });
       }
 
@@ -1607,7 +1685,12 @@
       playChime();
 
       if (completedPhase === "work") {
-        localPomoCount += 1;
+        applyDateRollover();
+        userProfile.pomoCount = (Number(userProfile.pomoCount) || 0) + 1;
+        await patchUserDoc({
+          pomoDate: userProfile.pomoDate,
+          pomoCount: userProfile.pomoCount
+        });
         launchConfetti();
         showToast("🍅 انتهت جلسة البومودورو! استحقيت استراحة قصيرة 🎉", "amber");
         pomoPhase = "break";
@@ -1975,8 +2058,8 @@
       if (!room) return showToast("لم يتم العثور على الغرفة!", "error");
 
       activeRoomId = room.id;
-      localJoinedRoom = true;
-      await patchUserDoc({ roomId: room.id });
+      userProfile.joinedRoom = true;
+      await patchUserDoc({ roomId: room.id, joinedRoom: true });
 
       document.getElementById("inside-room-emoji").textContent = room.emoji || "📚";
       document.getElementById("inside-room-name").textContent = room.name;
@@ -2125,14 +2208,15 @@
 
     function getGamificationCtx() {
       const u = getUnsyncedStudySecs();
+      const todayKey = getTodayKey();
       return {
         todaySecs: userProfile.todaySeconds + u,
         weekSecs: userProfile.weekSeconds + u,
         totalSecs: userProfile.totalSeconds + u,
         sessionCount: userSessions.length,
-        pomoCount: localPomoCount,
-        joinedRoom: localJoinedRoom || Boolean(activeRoomId),
-        studiedAtNight: localStudiedAtNight,
+        pomoCount: userProfile.pomoDate === todayKey ? (Number(userProfile.pomoCount) || 0) : 0,
+        joinedRoom: Boolean(userProfile.joinedRoom) || Boolean(activeRoomId),
+        studiedAtNight: Boolean(userProfile.studiedAtNight),
         xp: getLiveXP()
       };
     }
@@ -2574,6 +2658,8 @@
 
         onAuthStateChanged(fbAuth, async (fbUser) => {
           if (fbUser) {
+            detachCloudListeners();
+            resetTransientState();
             isCloudMode = true;
             currentUserUid = fbUser.uid;
             await loadOrCreateCloudProfile(fbUser);
