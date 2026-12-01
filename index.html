@@ -418,6 +418,10 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
+            <!-- Manual Sync / Refresh Leaderboard Button -->
+            <button id="lb-refresh-btn" title="تحديث المتصدرين الآن" class="px-3 py-2 rounded-2xl text-xs font-extrabold bg-slate-100 dark:bg-navy-800 hover:bg-indigo-600 hover:text-white text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 transition-all">
+              تحديث 🔄
+            </button>
             <!-- Time Filter -->
             <div class="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-navy-800 border border-slate-200/70 dark:border-slate-700/70">
               <button data-filter="today" class="lb-filter-btn px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm">اليوم</button>
@@ -425,6 +429,23 @@
               <button data-filter="all" class="lb-filter-btn px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400">الكل</button>
             </div>
           </div>
+        </div>
+
+        <!-- Cloud Firestore Rules Diagnostic Banner (Only shown if Firestore blocks leaderboard read/write) -->
+        <div id="lb-cloud-error-banner" class="hidden mb-5 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-right space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs sm:text-sm font-extrabold text-amber-700 dark:text-amber-300">
+              ⚠️ تعذر مزامنة لوحة المتصدرين مع السحابة (<span id="lb-cloud-error-code" class="font-mono">permission-denied</span>)
+            </p>
+            <div class="flex items-center gap-2">
+              <button id="copy-firestore-rules-btn" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-amber-500 text-slate-950 hover:brightness-105 transition-all">نسخ قواعد Firestore 📋</button>
+              <button id="retry-cloud-sync-btn" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-indigo-600 text-white hover:bg-indigo-500 transition-all">إعادة المحاولة 🔄</button>
+            </div>
+          </div>
+          <p class="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            لظهور كل الطلاب وتحديث المتصدرين لايف، افتح <strong>Firebase Console &gt; Firestore Database &gt; Rules</strong> والصق القواعد التالية ثم اضغط <strong>Publish</strong>:
+          </p>
+          <pre id="firestore-rules-preview" dir="ltr" class="p-3 rounded-xl bg-slate-900 text-emerald-300 text-[11px] font-mono overflow-x-auto leading-relaxed"></pre>
         </div>
 
         <!-- Top 3 Podium -->
@@ -635,9 +656,9 @@
   <!-- FIREBASE v10.12.5 + REAL-TIME LIVE APPLICATION LOGIC                  -->
   <!-- ===================================================================== -->
   <script type="module">
-    // =========================================================
+    // =========================================================================
     // إعدادات Firebase الخاصة بمشروعك (zaker-live)
-    // =========================================================
+    // =========================================================================
     const firebaseConfig = {
       apiKey: "AIzaSyAXT0GH4eP8eX-hHogytwJyCeqZLqGj2cs",
       authDomain: "zaker-live.firebaseapp.com",
@@ -661,6 +682,7 @@
       getFirestore,
       doc,
       getDoc,
+      getDocs,
       setDoc,
       addDoc,
       collection,
@@ -676,51 +698,114 @@
     // =========================================================================
     const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_API_KEY");
     const RING_CIRCUMFERENCE = 2 * Math.PI * 106;
-    const HEARTBEAT_MS = 60 * 1000;
-    const STALE_GUARD_MS = 10 * 60 * 1000;
+    const HEARTBEAT_MS = 30 * 1000;
+    const STALE_GUARD_MS = 15 * 60 * 1000;
+    const TIMER_RESTORE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
     const LOCAL_STORAGE_PREFIX = "zaker_live_v5_user_";
+    const LAST_MODE_KEY = "zaker_live_last_mode";
+    const THEME_KEY = "zaker_live_theme";
+
+    const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+    match /rooms/{roomId} {
+      allow read, write: if request.auth != null;
+      match /messages/{msgId} {
+        allow read, write: if request.auth != null;
+      }
+    }
+  }
+}`;
 
     const DEFAULT_ROOMS = [
-      { id: "room-general", name: "غرفة المذاكرة العامة", subject: "مذاكرة عامة", emoji: "📚", code: "GENERAL" },
-      { id: "room-cs", name: "برمجة وحاسبات 💻", subject: "برمجة", emoji: "💻", code: "CSCODE" },
-      { id: "room-focus", name: "تركيز عميق بدون كلام 🤫", subject: "تركيز عميق", emoji: "🤫", code: "SILENT" },
-      { id: "room-night", name: "سهرة امتحانات 🌙", subject: "امتحانات", emoji: "🌙", code: "NIGHT1" }
+      { id: "room-general", name: "المكتبة العامة للتركيز", subject: "مذاكرة عامة", emoji: "📚", code: "GENERAL" },
+      { id: "room-code", name: "معمل البرمجة وحاسبات", subject: "برمجة وتطوير", emoji: "💻", code: "CODE24" },
+      { id: "room-thanawya", name: "أبطال الثانوية العامة", subject: "مراجعة ومواد علمية", emoji: "🎓", code: "THANA" },
+      { id: "room-med", name: "غرفة الطب والهندسة", subject: "مواد تخصصية", emoji: "🔬", code: "MEDENG" }
     ];
 
     const LEVELS = [
-      { level: 1, title: "مبتدئ", minXP: 0 },
-      { level: 2, title: "مجتهد", minXP: 150 },
-      { level: 3, title: "دحيح", minXP: 400 },
-      { level: 4, title: "نجم التركيز", minXP: 800 },
-      { level: 5, title: "أسطورة المذاكرة", minXP: 1500 }
+      { level: 1, minXP: 0, title: "مبتدئ" },
+      { level: 2, minXP: 150, title: "مثابر" },
+      { level: 3, minXP: 400, title: "مركّز" },
+      { level: 4, minXP: 800, title: "مجتهد" },
+      { level: 5, minXP: 1400, title: "دحيح محترف" },
+      { level: 6, minXP: 2200, title: "بطل التركيز" },
+      { level: 7, minXP: 3200, title: "أسطورة المذاكرة" },
+      { level: 8, minXP: 4500, title: "عقل فولاذي" }
     ];
 
-    const CHALLENGES_DEF = [
-      { id: "daily_30m", period: "daily", title: "انطلاقة سريعة", desc: "ذاكر 30 دقيقة اليوم", xp: 60, icon: "⚡", getProg: (c) => ({ cur: Math.floor(c.todaySecs / 60), tgt: 30, unit: "دقيقة" }) },
-      { id: "daily_2h", period: "daily", title: "ماراثون اليوم", desc: "اجمع ساعتين مذاكرة اليوم", xp: 150, icon: "🔥", getProg: (c) => ({ cur: Math.floor(c.todaySecs / 60), tgt: 120, unit: "دقيقة" }) },
-      { id: "pomo_2", period: "daily", title: "محترف بومودورو", desc: "أكمل جلستين بومودورو", xp: 120, icon: "🍅", getProg: (c) => ({ cur: c.pomoCount, tgt: 2, unit: "جلسة" }) },
-      { id: "join_room", period: "once", title: "روح الجماعة", desc: "انضم لأي غرفة مذاكرة جماعية", xp: 75, icon: "🏠", getProg: (c) => ({ cur: c.joinedRoom ? 1 : 0, tgt: 1, unit: "غرفة" }) },
-      { id: "weekly_10h", period: "weekly", title: "بطل الأسبوع", desc: "اجمع 10 ساعات مذاكرة هذا الأسبوع", xp: 300, icon: "🏆", getProg: (c) => ({ cur: Math.floor(c.weekSecs / 3600), tgt: 10, unit: "ساعة" }) }
+    const CHALLENGES = [
+      {
+        id: "daily_30m",
+        type: "daily",
+        title: "تسخين سريع",
+        desc: "ذاكر 30 دقيقة النهارده",
+        rewardXP: 50,
+        target: 30 * 60,
+        unit: "دقيقة",
+        getProgress: (m) => m.liveToday,
+        formatVal: (v) => `${Math.min(30, Math.floor(v / 60))} / 30 دقيقة`
+      },
+      {
+        id: "daily_2h",
+        type: "daily",
+        title: "إنجاز يومي قوي",
+        desc: "اكسر حاجز ساعتين مذاكرة اليوم",
+        rewardXP: 120,
+        target: 120 * 60,
+        unit: "دقيقة",
+        getProgress: (m) => m.liveToday,
+        formatVal: (v) => `${Math.min(120, Math.floor(v / 60))} / 120 دقيقة`
+      },
+      {
+        id: "daily_pomo",
+        type: "daily",
+        title: "سيد البومودورو",
+        desc: "أكمل جلستين بومودورو اليوم",
+        rewardXP: 80,
+        target: 2,
+        unit: "جلسة",
+        getProgress: (m) => Number(m.pomoCount) || 0,
+        formatVal: (v) => `${Math.min(2, v)} / 2 جلسة`
+      },
+      {
+        id: "weekly_10h",
+        type: "weekly",
+        title: "ماراثون الأسبوع",
+        desc: "اجمع 10 ساعات مذاكرة هذا الأسبوع",
+        rewardXP: 300,
+        target: 10 * 3600,
+        unit: "ساعة",
+        getProgress: (m) => m.liveWeek,
+        formatVal: (v) => `${Math.min(10, (v / 3600).toFixed(1))} / 10 ساعات`
+      },
+      {
+        id: "daily_room",
+        type: "daily",
+        title: "روح الفريق",
+        desc: "ادخل أي غرفة مذاكرة جماعية",
+        rewardXP: 40,
+        target: 1,
+        unit: "غرفة",
+        getProgress: (m) => (m.joinedRoom ? 1 : 0),
+        formatVal: (v) => (v >= 1 ? "تم الانضمام ✓" : "0 / 1 غرفة")
+      }
     ];
 
-    const BADGES_DEF = [
-      { id: "first_step", title: "أول خطوة", desc: "احفظ أول جلسة مذاكرة", icon: "🌱", check: (c) => c.sessionCount >= 1 },
-      { id: "hour_focus", title: "ساعة تركيز", desc: "ذاكر ساعة كاملة في يوم واحد", icon: "⏱️", check: (c) => c.todaySecs >= 3600 },
-      { id: "marathon_3h", title: "وحش المذاكرة", desc: "اجمع 3 ساعات في يوم واحد", icon: "🔥", check: (c) => c.todaySecs >= 10800 },
-      { id: "pomo_pro", title: "ملك البومودورو", desc: "أكمل جلستين بومودورو", icon: "🍅", check: (c) => c.pomoCount >= 2 },
-      { id: "team_spirit", title: "رفيق الدرب", desc: "ادخل غرفة مذاكرة جماعية", icon: "🤝", check: (c) => c.joinedRoom },
-      { id: "night_owl", title: "سهران الامتحانات", desc: "ذاكر بعد منتصف الليل", icon: "🦉", check: (c) => c.studiedAtNight },
-      { id: "total_5h", title: "المثابر", desc: "اجمع 5 ساعات مذاكرة إجمالاً", icon: "💎", check: (c) => c.totalSecs >= 18000 },
-      { id: "level_3", title: "دحيح رسمي", desc: "صل إلى المستوى 3 (400 XP)", icon: "👑", check: (c) => c.xp >= 400 }
-    ];
-
-    const AVATAR_GRADIENTS = [
-      "from-indigo-500 to-violet-600",
-      "from-emerald-500 to-teal-600",
-      "from-amber-500 to-orange-600",
-      "from-rose-500 to-pink-600",
-      "from-sky-500 to-blue-600",
-      "from-fuchsia-500 to-purple-600"
+    const BADGES = [
+      { id: "first_step", icon: "🚀", name: "البداية القوية", desc: "أول 10 دقائق مذاكرة", check: (m) => m.liveAll >= 600 },
+      { id: "one_hour", icon: "⏱️", name: "ساعة تركيز", desc: "ذاكر ساعة كاملة في يوم", check: (m) => m.liveToday >= 3600 },
+      { id: "three_hours", icon: "🔥", name: "وحش المذاكرة", desc: "ذاكر 3 ساعات في يوم واحد", check: (m) => m.liveToday >= 3 * 3600 },
+      { id: "pomo_pro", icon: "🍅", name: "خبير بومودورو", desc: "أكمل جلسة بومودورو كاملة", check: (m) => (Number(m.pomoCount) || 0) >= 1 },
+      { id: "social_studier", icon: "🏠", name: "رفيق الغرف", desc: "انضم لغرفة مذاكرة جماعية", check: (m) => Boolean(m.joinedRoom) },
+      { id: "night_owl", icon: "🦉", name: "بومة الليل", desc: "ذاكر بعد منتصف الليل", check: (m) => Boolean(m.studiedAtNight) },
+      { id: "week_warrior", icon: "⚔️", name: "محارب الأسبوع", desc: "اجمع 5 ساعات في الأسبوع", check: (m) => m.liveWeek >= 5 * 3600 },
+      { id: "xp_master", icon: "👑", name: "نجم الـ XP", desc: "وصل إلى 500 نقطة XP", check: (m) => m.liveXP >= 500 }
     ];
 
     // =========================================================================
@@ -730,60 +815,56 @@
     let fbAuth = null;
     let fbDb = null;
     let isCloudMode = false;
+    let cloudSyncError = null;
     let currentUserUid = "demo-user";
 
-    let userProfile = createEmptyProfile("demo-user", "طالب مجتهد", "demo@zakerlive.app", "");
+    let userProfile = null;
     let userSessions = [];
     let allUsersMap = new Map();
     let customRooms = [];
+    let activeRoomId = null;
     let roomChatMessages = [];
 
-    // Timer state
-    let timerMode = "open"; // "open" | "pomodoro"
-    let pomoWorkMins = 25;
-    let pomoBreakMins = 5;
-    let pomoPhase = "work"; // "work" | "break"
-    let pomoRemainingSecs = 25 * 60;
-
-    let isRunning = false;
-    let segmentStartMs = null;
-    let syncedStartMs = null;
-    let sessionAccumulatedSecs = 0;
-
-    // UI & Filter state
-    let currentTab = "timer";
-    let lbFilter = "today"; // "today" | "week" | "all"
-    let lbScope = "all"; // "all" | "room"
-    let lbSearch = "";
-    let activeRoomId = null;
-    let silentFocusMode = false;
-
-    // Gamification tracking
-    let previousRank = null;
-    let previousLevel = null;
-    let lastChallengesRenderSig = "";
-
-    // Intervals & Subscriptions
-    let uiInterval = null;
-    let heartbeatInterval = null;
-    let demoBotInterval = null;
     let unsubUsers = null;
     let unsubRooms = null;
     let unsubRoomChat = null;
 
-    // Ambient Audio Engine
+    // Timer state
+    let isRunning = false;
+    let timerMode = "open"; // "open" | "pomodoro"
+    let segmentStartMs = null;
+    let syncedStartMs = null;
+    let sessionAccumulatedSecs = 0;
+    let pomoWorkMins = 25;
+    let pomoBreakMins = 5;
+    let pomoPhase = "work"; // "work" | "break"
+    let pomoRemainingSecs = 25 * 60;
+    let heartbeatInterval = null;
+    let mainTickInterval = null;
+
+    // Leaderboard UI state
+    let lbFilter = "today"; // "today" | "week" | "all"
+    let lbScope = "all"; // "all" | "room"
+    let lbSearch = "";
+    let lastKnownRank = null;
+    let lastKnownLevel = 1;
+
+    // Audio / Focus Sound state
     let audioCtx = null;
-    let activeSoundMode = "off";
     let soundGainNode = null;
-    let soundNodes = [];
+    let activeSoundNodes = [];
+    let activeSoundMode = "off";
     let soundVolume = 0.35;
 
     // =========================================================================
-    // 3. DATE, TIME & HELPER UTILITIES
+    // 3. DATE, TIME & UTILITY HELPERS
     // =========================================================================
     function getTodayKey() {
       const d = new Date();
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
     }
 
     function getWeekKey() {
@@ -814,8 +895,17 @@
       return `${s} ثانية`;
     }
 
+    function toMillis(val) {
+      if (!val) return 0;
+      if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+      if (typeof val.toMillis === "function") return val.toMillis();
+      if (typeof val.seconds === "number") return val.seconds * 1000;
+      const parsed = Number(val);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+
     function escapeHtml(str) {
-      return String(str || "")
+      return String(str ?? "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
@@ -823,23 +913,27 @@
         .replace(/'/g, "&#39;");
     }
 
-    function hashGradient(seed) {
-      let hash = 0;
-      const str = String(seed || "u");
-      for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash) + str.charCodeAt(i);
-      return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
-    }
-
-    function renderAvatarHTML(user, sizeClass = "w-9 h-9 text-xs") {
-      const initial = escapeHtml((user.name || "ط").trim().charAt(0) || "ط");
-      const grad = hashGradient(user.uid || user.name);
-      if (user.photoURL) {
-        return `<img src="${escapeHtml(user.photoURL)}" alt="${escapeHtml(user.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" class="${sizeClass} rounded-xl object-cover border border-slate-200 dark:border-slate-700" /><div style="display:none" class="${sizeClass} rounded-xl bg-gradient-to-br ${grad} text-white font-extrabold items-center justify-center">${initial}</div>`;
+    function copyTextFallback(text) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_) {
+        return false;
       }
-      return `<div class="${sizeClass} rounded-xl bg-gradient-to-br ${grad} text-white font-extrabold flex items-center justify-center">${initial}</div>`;
     }
 
     function createEmptyProfile(uid, name, email, photoURL) {
+      const todayDate = getTodayKey();
+      const weekId = getWeekKey();
       return {
         uid,
         name: name || "طالب مجتهد",
@@ -850,14 +944,14 @@
         studyingSince: null,
         lastHeartbeat: Date.now(),
         roomId: null,
-        todayDate: getTodayKey(),
+        todayDate,
         todaySeconds: 0,
-        weekId: getWeekKey(),
+        weekId,
         weekSeconds: 0,
         totalSeconds: 0,
         dailyGoalMinutes: 120,
         xp: 0,
-        pomoDate: getTodayKey(),
+        pomoDate: todayDate,
         pomoCount: 0,
         joinedRoom: false,
         studiedAtNight: false,
@@ -868,60 +962,67 @@
 
     function resetTransientState() {
       isRunning = false;
+      timerMode = "open";
       segmentStartMs = null;
       syncedStartMs = null;
       sessionAccumulatedSecs = 0;
+      pomoWorkMins = 25;
+      pomoBreakMins = 5;
       pomoPhase = "work";
-      pomoRemainingSecs = pomoWorkMins * 60;
+      pomoRemainingSecs = 25 * 60;
       activeRoomId = null;
       roomChatMessages = [];
-      userSessions = [];
-      allUsersMap.clear();
+      allUsersMap = new Map();
       customRooms = [];
-      previousRank = null;
-      previousLevel = null;
-      lastChallengesRenderSig = "";
-
+      userSessions = [];
+      lastKnownRank = null;
+      lastKnownLevel = 1;
       if (heartbeatInterval) { clearInterval(heartbeatInterval); heartbeatInterval = null; }
-      if (uiInterval) { clearInterval(uiInterval); uiInterval = null; }
-      if (demoBotInterval) { clearInterval(demoBotInterval); demoBotInterval = null; }
-
-      const insideEl = document.getElementById("room-inside-section");
-      const lobbyEl = document.getElementById("rooms-lobby-section");
-      if (insideEl) insideEl.classList.add("hidden");
-      if (lobbyEl) lobbyEl.classList.remove("hidden");
+      applyTimerModeUIOnly("open");
+      document.getElementById("rooms-lobby-section")?.classList.remove("hidden");
+      document.getElementById("room-inside-section")?.classList.add("hidden");
     }
 
-    function copyTextFallback(text) {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-        return true;
-      } catch (err) {
-        return false;
+    function applyDateRollover() {
+      if (!userProfile) return;
+      const todayKey = getTodayKey();
+      const weekKey = getWeekKey();
+      if (userProfile.todayDate !== todayKey) {
+        userProfile.todayDate = todayKey;
+        userProfile.todaySeconds = 0;
+      }
+      if (userProfile.weekId !== weekKey) {
+        userProfile.weekId = weekKey;
+        userProfile.weekSeconds = 0;
+      }
+      if (userProfile.pomoDate !== todayKey) {
+        userProfile.pomoDate = todayKey;
+        userProfile.pomoCount = 0;
       }
     }
 
+    function renderAvatarHTML(name, photoURL, sizeClass = "w-9 h-9 text-xs") {
+      const initial = escapeHtml((name || "ط").trim().charAt(0) || "ط");
+      if (photoURL) {
+        return `<img src="${escapeHtml(photoURL)}" alt="${escapeHtml(name)}" referrerpolicy="no-referrer" class="${sizeClass} rounded-xl object-cover border border-slate-200 dark:border-slate-700" onerror="this.outerHTML='<div class=&quot;${sizeClass} rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-extrabold flex items-center justify-center&quot;>${initial}</div>'" />`;
+      }
+      return `<div class="${sizeClass} rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-extrabold flex items-center justify-center">${initial}</div>`;
+    }
+
     // =========================================================================
-    // 4. TOASTS, CONFETTI, CHEER BUBBLES & WEB AUDIO
+    // 4. UI FEEDBACK: TOASTS, MODALS, CONFETTI & AUDIO ENGINE
     // =========================================================================
     function showToast(message, type = "info") {
       const container = document.getElementById("toast-container");
       if (!container) return;
-      const styles = {
-        info: "bg-slate-900/95 dark:bg-slate-800/95 text-white border-slate-700",
-        success: "bg-emerald-600/95 text-white border-emerald-400/50",
-        amber: "bg-amber-500/95 text-slate-950 border-amber-300",
-        error: "bg-rose-600/95 text-white border-rose-400/50"
+      const palette = {
+        success: "bg-emerald-600 text-white border-emerald-400/40",
+        error: "bg-rose-600 text-white border-rose-400/40",
+        amber: "bg-amber-500 text-slate-950 border-amber-300/60",
+        info: "bg-slate-900 dark:bg-slate-800 text-white border-slate-700"
       };
       const el = document.createElement("div");
-      el.className = `pointer-events-auto px-4 py-3 rounded-2xl border shadow-xl text-xs sm:text-sm font-bold transition-all duration-300 translate-y-2 opacity-0 ${styles[type] || styles.info}`;
+      el.className = `pointer-events-auto px-4 py-3 rounded-2xl border shadow-xl text-xs sm:text-sm font-bold transition-all duration-300 translate-y-2 opacity-0 ${palette[type] || palette.info}`;
       el.textContent = message;
       container.appendChild(el);
       requestAnimationFrame(() => {
@@ -930,107 +1031,143 @@
       setTimeout(() => {
         el.classList.add("opacity-0", "translate-y-2");
         setTimeout(() => el.remove(), 300);
-      }, 3400);
+      }, 3600);
     }
 
-    function spawnCheerBubble(senderName, text) {
-      if (silentFocusMode) return;
-      const overlay = document.getElementById("cheer-overlay");
-      if (!overlay) return;
-      const bubble = document.createElement("div");
-      bubble.className = "cheer-bubble px-4 py-2 rounded-2xl bg-indigo-600/95 text-white text-xs font-extrabold shadow-lg border border-indigo-400/40";
-      bubble.textContent = `${senderName}: ${text}`;
-      overlay.appendChild(bubble);
-      setTimeout(() => bubble.remove(), 3500);
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.remove("hidden");
+      el.classList.add("flex");
+    }
+
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.add("hidden");
+      el.classList.remove("flex");
+    }
+
+    function switchTab(tabName) {
+      document.querySelectorAll(".app-view").forEach((sec) => sec.classList.add("hidden"));
+      const target = document.getElementById(`view-${tabName}`);
+      if (target) target.classList.remove("hidden");
+
+      document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
+        const isActive = btn.dataset.tab === tabName;
+        if (isActive) {
+          btn.className = "nav-tab-btn shrink-0 relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all bg-indigo-600 text-white shadow-md shadow-indigo-500/20";
+        } else {
+          btn.className = "nav-tab-btn shrink-0 relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800";
+        }
+      });
+
+      if (tabName === "leaderboard") renderLeaderboard();
+      if (tabName === "rooms") {
+        renderRoomsLobby();
+        if (activeRoomId) renderInsideRoomMembers();
+      }
+      if (tabName === "challenges") renderChallengesAndBadges();
     }
 
     function launchConfetti() {
       const canvas = document.getElementById("confetti-canvas");
       if (!canvas) return;
+      const ctx = canvas.getContext("2d");
       canvas.width = window.innerWidth;
       canvas.height = window.innerHeight;
       canvas.classList.remove("hidden");
-      const ctx = canvas.getContext("2d");
+
       const colors = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#38bdf8", "#a855f7"];
-      const pieces = Array.from({ length: 85 }, () => ({
+      const particles = Array.from({ length: 85 }, () => ({
         x: Math.random() * canvas.width,
         y: -20 - Math.random() * 140,
-        r: 4 + Math.random() * 5,
-        vx: (Math.random() - 0.5) * 4,
-        vy: 3 + Math.random() * 4.5,
-        rot: Math.random() * 360,
-        vrot: (Math.random() - 0.5) * 10,
-        color: colors[Math.floor(Math.random() * colors.length)]
+        vx: (Math.random() - 0.5) * 6,
+        vy: 3 + Math.random() * 5,
+        size: 5 + Math.random() * 6,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        rot: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 0.25
       }));
 
-      let frames = 0;
-      function draw() {
+      let frame = 0;
+      function step() {
+        frame++;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        pieces.forEach((p) => {
+        particles.forEach((p) => {
           p.x += p.vx;
           p.y += p.vy;
-          p.rot += p.vrot;
+          p.rot += p.vRot;
           ctx.save();
           ctx.translate(p.x, p.y);
-          ctx.rotate((p.rot * Math.PI) / 180);
+          ctx.rotate(p.rot);
           ctx.fillStyle = p.color;
-          ctx.fillRect(-p.r, -p.r / 2, p.r * 2, p.r);
+          ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.6);
           ctx.restore();
         });
-        frames++;
-        if (frames < 120) {
-          requestAnimationFrame(draw);
+        if (frame < 120) {
+          requestAnimationFrame(step);
         } else {
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           canvas.classList.add("hidden");
         }
       }
-      requestAnimationFrame(draw);
+      requestAnimationFrame(step);
     }
 
-    function ensureAudioCtx() {
-      if (!audioCtx) {
-        const AudioCtor = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtor) audioCtx = new AudioCtor();
+    function ensureAudioContext() {
+      try {
+        if (!audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return null;
+          audioCtx = new Ctx();
+        }
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        return audioCtx;
+      } catch (_) {
+        return null;
       }
-      if (audioCtx && audioCtx.state === "suspended") {
-        audioCtx.resume().catch(() => {});
-      }
-      return audioCtx;
     }
 
     function playChime() {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
       try {
-        const ctx = ensureAudioCtx();
-        if (!ctx) return;
-        const notes = [523.25, 659.25, 783.99];
-        notes.forEach((freq, i) => {
+        const now = ctx.currentTime;
+        [523.25, 659.25, 783.99].forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
           osc.type = "sine";
-          osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.12);
-          gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.12);
-          gain.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + i * 0.12 + 0.03);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.12 + 0.45);
+          osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+          gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+          gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.14 + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.55);
           osc.connect(gain);
           gain.connect(ctx.destination);
-          osc.start(ctx.currentTime + i * 0.12);
-          osc.stop(ctx.currentTime + i * 0.12 + 0.5);
+          osc.start(now + idx * 0.14);
+          osc.stop(now + idx * 0.14 + 0.6);
         });
       } catch (_) {}
     }
 
     function stopAmbientSound() {
-      soundNodes.forEach((node) => {
-        try { if (typeof node.stop === "function") node.stop(); } catch (_) {}
-        try { node.disconnect(); } catch (_) {}
+      activeSoundNodes.forEach((node) => {
+        try {
+          if (typeof node.stop === "function") node.stop();
+          node.disconnect();
+        } catch (_) {}
       });
-      soundNodes = [];
-      soundGainNode = null;
+      activeSoundNodes = [];
+      if (soundGainNode) {
+        try { soundGainNode.disconnect(); } catch (_) {}
+        soundGainNode = null;
+      }
     }
 
-    function setAmbientSound(mode) {
+    function setSoundMode(mode) {
       activeSoundMode = mode;
+      stopAmbientSound();
+
       document.querySelectorAll(".sound-mode-btn").forEach((btn) => {
         const active = btn.dataset.sound === mode;
         btn.className = active
@@ -1038,18 +1175,15 @@
           : "sound-mode-btn px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700";
       });
 
-      stopAmbientSound();
       if (mode === "off") return;
 
-      try {
-        const ctx = ensureAudioCtx();
-        if (!ctx) return;
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
 
-        const masterGain = ctx.createGain();
-        masterGain.gain.value = soundVolume * 0.35;
-        masterGain.connect(ctx.destination);
-        soundGainNode = masterGain;
-        soundNodes.push(masterGain);
+      try {
+        soundGainNode = ctx.createGain();
+        soundGainNode.gain.value = soundVolume * 0.35;
+        soundGainNode.connect(ctx.destination);
 
         if (mode === "rain" || mode === "brown") {
           const bufferSize = ctx.sampleRate * 3;
@@ -1063,9 +1197,7 @@
               lastOut = data[i];
               data[i] *= 3.2;
             } else {
-              data[i] = (lastOut + 0.12 * white) / 1.12;
-              lastOut = data[i];
-              data[i] *= 1.6;
+              data[i] = white * 0.55;
             }
           }
           const src = ctx.createBufferSource();
@@ -1074,35 +1206,35 @@
 
           const filter = ctx.createBiquadFilter();
           filter.type = mode === "rain" ? "bandpass" : "lowpass";
-          filter.frequency.value = mode === "rain" ? 1100 : 380;
-          if (mode === "rain") filter.Q.value = 0.6;
+          filter.frequency.value = mode === "rain" ? 1100 : 320;
 
           src.connect(filter);
-          filter.connect(masterGain);
+          filter.connect(soundGainNode);
           src.start();
-          soundNodes.push(src, filter);
+          activeSoundNodes.push(src, filter);
         } else if (mode === "binaural") {
-          const merger = ctx.createChannelMerger(2);
           const leftOsc = ctx.createOscillator();
           const rightOsc = ctx.createOscillator();
+          leftOsc.frequency.value = 220;
+          rightOsc.frequency.value = 260; // 40Hz gamma difference
           leftOsc.type = "sine";
           rightOsc.type = "sine";
-          leftOsc.frequency.value = 200;
-          rightOsc.frequency.value = 240; // 40Hz Gamma Focus Beat
 
-          const softGain = ctx.createGain();
-          softGain.gain.value = 0.25;
-
+          const merger = ctx.createChannelMerger(2);
           leftOsc.connect(merger, 0, 0);
           rightOsc.connect(merger, 0, 1);
-          merger.connect(softGain);
-          softGain.connect(masterGain);
+          merger.connect(soundGainNode);
           leftOsc.start();
           rightOsc.start();
-          soundNodes.push(leftOsc, rightOsc, merger, softGain);
+          activeSoundNodes.push(leftOsc, rightOsc, merger);
         }
-      } catch (_) {
-        showToast("تعذر تشغيل الصوت في هذا المتصفح", "info");
+      } catch (_) {}
+    }
+
+    function updateSoundVolume(val) {
+      soundVolume = Math.max(0, Math.min(1, Number(val) / 100));
+      if (soundGainNode && audioCtx) {
+        soundGainNode.gain.setTargetAtTime(soundVolume * 0.35, audioCtx.currentTime, 0.05);
       }
     }
 
@@ -1113,14 +1245,35 @@
       return `${LOCAL_STORAGE_PREFIX}${uid || "guest"}`;
     }
 
-    function saveLocalState(uid = currentUserUid) {
+    function getTimerSnapshot() {
+      const subjectInput = document.getElementById("subject-input");
+      return {
+        isRunning,
+        timerMode,
+        segmentStartMs,
+        syncedStartMs,
+        sessionAccumulatedSecs,
+        pomoWorkMins,
+        pomoBreakMins,
+        pomoPhase,
+        pomoRemainingSecs,
+        subject: subjectInput ? (subjectInput.value.trim() || userProfile?.subject || "مذاكرة عامة") : (userProfile?.subject || "مذاكرة عامة"),
+        activeRoomId,
+        savedDate: getTodayKey(),
+        savedAt: Date.now()
+      };
+    }
+
+    function saveLocalState(uid = currentUserUid, includeTimer = true) {
       if (!uid || !userProfile || userProfile.uid !== uid) return;
       try {
         const payload = {
           uid,
           profile: userProfile,
           sessions: userSessions.slice(0, 30),
-          customRooms: isCloudMode ? [] : customRooms
+          customRooms: isCloudMode ? [] : customRooms,
+          timerState: includeTimer ? getTimerSnapshot() : null,
+          savedAt: Date.now()
         };
         localStorage.setItem(getUserStorageKey(uid), JSON.stringify(payload));
       } catch (_) {}
@@ -1132,7 +1285,6 @@
         const raw = localStorage.getItem(getUserStorageKey(uid));
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        // Ensure strict account isolation: never load another UID's cached state
         if (!parsed || !parsed.profile || parsed.profile.uid !== uid) return null;
         return parsed;
       } catch (_) {
@@ -1140,55 +1292,109 @@
       }
     }
 
+    function isValidRestorableTimer(ts) {
+      if (!ts || typeof ts !== "object") return false;
+      const now = Date.now();
+      const hasProgress = Boolean(ts.isRunning || (Number(ts.sessionAccumulatedSecs) || 0) > 0);
+      if (!hasProgress) return false;
+      if (ts.savedDate && ts.savedDate !== getTodayKey()) return false;
+      if (ts.savedAt && (now - Number(ts.savedAt)) > TIMER_RESTORE_MAX_AGE_MS) return false;
+      return true;
+    }
+
+    function applyTimerModeUIOnly(mode) {
+      const openBtn = document.getElementById("mode-open-btn");
+      const pomoBtn = document.getElementById("mode-pomodoro-btn");
+      const pomoControls = document.getElementById("pomodoro-controls");
+      if (!openBtn || !pomoBtn || !pomoControls) return;
+      if (mode === "open") {
+        openBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm";
+        pomoBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400";
+        pomoControls.classList.add("hidden");
+      } else {
+        pomoBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm";
+        openBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400";
+        pomoControls.classList.remove("hidden");
+        updatePomodoroPhaseUI();
+      }
+    }
+
+    async function restoreTimerFromSnapshot(ts) {
+      if (!isValidRestorableTimer(ts)) return false;
+
+      timerMode = ts.timerMode === "pomodoro" ? "pomodoro" : "open";
+      pomoWorkMins = Math.max(1, Number(ts.pomoWorkMins) || 25);
+      pomoBreakMins = Math.max(1, Number(ts.pomoBreakMins) || 5);
+      pomoPhase = ts.pomoPhase === "break" ? "break" : "work";
+      pomoRemainingSecs = Math.max(0, Number(ts.pomoRemainingSecs) || (pomoWorkMins * 60));
+      sessionAccumulatedSecs = Math.max(0, Number(ts.sessionAccumulatedSecs) || 0);
+
+      if (ts.subject) {
+        userProfile.subject = ts.subject;
+        const subjectInput = document.getElementById("subject-input");
+        if (subjectInput) subjectInput.value = ts.subject;
+      }
+
+      applyTimerModeUIOnly(timerMode);
+
+      if (ts.isRunning && ts.segmentStartMs) {
+        isRunning = true;
+        segmentStartMs = Number(ts.segmentStartMs);
+        if (timerMode === "open" || pomoPhase === "work") {
+          syncedStartMs = Number(ts.syncedStartMs) || segmentStartMs;
+          userProfile.isStudying = true;
+          userProfile.studyingSince = syncedStartMs;
+          userProfile.lastHeartbeat = Date.now();
+        } else {
+          syncedStartMs = null;
+          userProfile.isStudying = false;
+          userProfile.studyingSince = null;
+        }
+
+        if (heartbeatInterval) clearInterval(heartbeatInterval);
+        heartbeatInterval = setInterval(() => { sendHeartbeat(); }, HEARTBEAT_MS);
+
+        if (isStudyingActive()) {
+          sendHeartbeat();
+        }
+      } else {
+        isRunning = false;
+        segmentStartMs = null;
+        syncedStartMs = null;
+      }
+
+      if (ts.activeRoomId) {
+        await joinRoom(ts.activeRoomId, true);
+      }
+
+      updateTimerButtonsUI();
+      updateTimerDisplayUI();
+      updateStatsUI();
+      return true;
+    }
+
     function seedDemoUsers() {
       const now = Date.now();
       const todayDate = getTodayKey();
       const weekId = getWeekKey();
-      const bots = [
-        { uid: "bot-1", name: "أحمد طارق", subject: "💻 برمجة", isStudying: true, studyingSince: now - 1640 * 1000, roomId: "room-cs", todaySeconds: 5100, weekSeconds: 26400, totalSeconds: 61200, xp: 680 },
-        { uid: "bot-2", name: "سارة محمود", subject: "📐 رياضيات", isStudying: true, studyingSince: now - 920 * 1000, roomId: "room-general", todaySeconds: 4320, weekSeconds: 21800, totalSeconds: 49500, xp: 520 },
-        { uid: "bot-3", name: "يوسف علي", subject: "🧪 فيزياء", isStudying: true, studyingSince: now - 2210 * 1000, roomId: "room-focus", todaySeconds: 3180, weekSeconds: 19200, totalSeconds: 41000, xp: 450 },
-        { uid: "bot-4", name: "مريم حسن", subject: "📖 إنجليزي", isStudying: false, studyingSince: null, roomId: "room-general", todaySeconds: 2940, weekSeconds: 16400, totalSeconds: 35600, xp: 340 },
-        { uid: "bot-5", name: "عمر خالد", subject: "📝 مراجعة نهائية", isStudying: true, studyingSince: now - 480 * 1000, roomId: "room-night", todaySeconds: 2150, weekSeconds: 14900, totalSeconds: 29800, xp: 290 },
-        { uid: "bot-6", name: "نورهان سامي", subject: "💻 خوارزميات", isStudying: true, studyingSince: now - 710 * 1000, roomId: "room-cs", todaySeconds: 1560, weekSeconds: 11200, totalSeconds: 22400, xp: 210 },
-        { uid: "bot-7", name: "كريم عادل", subject: "📚 مذاكرة عامة", isStudying: false, studyingSince: null, roomId: null, todaySeconds: 980, weekSeconds: 8600, totalSeconds: 16200, xp: 140 }
+      const demoPeers = [
+        { uid: "bot-1", name: "يوسف أحمد", subject: "💻 برمجة", isStudying: true, studyingSince: now - 1420 * 1000, lastHeartbeat: now, roomId: "room-code", todayDate, todaySeconds: 7420, weekId, weekSeconds: 29400, totalSeconds: 61200, xp: 1450 },
+        { uid: "bot-2", name: "سارة محمود", subject: "🧪 كيمياء عضوية", isStudying: true, studyingSince: now - 980 * 1000, lastHeartbeat: now, roomId: "room-med", todayDate, todaySeconds: 6810, weekId, weekSeconds: 26100, totalSeconds: 54000, xp: 1280 },
+        { uid: "bot-3", name: "عمر خالد", subject: "📐 تفاضل وتكامل", isStudying: true, studyingSince: now - 2100 * 1000, lastHeartbeat: now, roomId: "room-thanawya", todayDate, todaySeconds: 5250, weekId, weekSeconds: 21300, totalSeconds: 43900, xp: 920 },
+        { uid: "bot-4", name: "مريم طارق", subject: "📖 إنجليزي IELTS", isStudying: false, studyingSince: null, lastHeartbeat: now - 300000, roomId: "room-general", todayDate, todaySeconds: 4120, weekId, weekSeconds: 18400, totalSeconds: 38200, xp: 760 },
+        { uid: "bot-5", name: "أحمد سامي", subject: "📝 مراجعة نهائية", isStudying: true, studyingSince: now - 640 * 1000, lastHeartbeat: now, roomId: "room-general", todayDate, todaySeconds: 2940, weekId, weekSeconds: 12900, totalSeconds: 24500, xp: 510 }
       ];
 
-      allUsersMap.clear();
-      bots.forEach((b) => {
-        allUsersMap.set(b.uid, {
-          ...b,
-          email: "",
-          photoURL: "",
-          todayDate,
-          weekId,
-          lastHeartbeat: now
-        });
-      });
-      allUsersMap.set(userProfile.uid, userProfile);
+      allUsersMap = new Map();
+      demoPeers.forEach((p) => allUsersMap.set(p.uid, p));
+      if (userProfile) allUsersMap.set(userProfile.uid, userProfile);
+    }
 
-      if (demoBotInterval) clearInterval(demoBotInterval);
-      demoBotInterval = setInterval(() => {
-        if (isCloudMode) return;
-        const nowTick = Date.now();
-        allUsersMap.forEach((u, uid) => {
-          if (!uid.startsWith("bot-")) return;
-          u.lastHeartbeat = nowTick;
-          if (Math.random() < 0.08) {
-            if (u.isStudying && u.studyingSince) {
-              const delta = Math.max(0, Math.floor((nowTick - u.studyingSince) / 1000));
-              u.todaySeconds += delta;
-              u.weekSeconds += delta;
-              u.totalSeconds += delta;
-              u.isStudying = false;
-              u.studyingSince = null;
-            } else {
-              u.isStudying = true;
-              u.studyingSince = nowTick;
-            }
-          }
-        });
-      }, 15000);
+    function getAllRooms() {
+      const map = new Map();
+      DEFAULT_ROOMS.forEach((r) => map.set(r.id, r));
+      customRooms.forEach((r) => map.set(r.id, r));
+      return Array.from(map.values());
     }
 
     // =========================================================================
@@ -1197,27 +1403,71 @@
     function updateSyncBadgeUI() {
       const badge = document.getElementById("sync-status-badge");
       const switchBtn = document.getElementById("modal-switch-google-btn");
-      if (isCloudMode) {
+      const banner = document.getElementById("lb-cloud-error-banner");
+      const errCodeEl = document.getElementById("lb-cloud-error-code");
+      const rulesEl = document.getElementById("firestore-rules-preview");
+
+      if (rulesEl && !rulesEl.textContent) {
+        rulesEl.textContent = FIRESTORE_RULES_SNIPPET;
+      }
+
+      if (isCloudMode && cloudSyncError) {
+        badge.textContent = "⚠️ تحقق من قواعد السحابة";
+        badge.className = "px-3 py-1.5 rounded-xl text-[11px] font-extrabold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 hidden md:inline-flex cursor-pointer";
+        switchBtn.classList.add("hidden");
+        if (banner) {
+          banner.classList.remove("hidden");
+          if (errCodeEl) errCodeEl.textContent = cloudSyncError;
+        }
+      } else if (isCloudMode) {
         badge.textContent = "متصل بالسحابة ☁️";
         badge.className = "px-3 py-1.5 rounded-xl text-[11px] font-extrabold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 hidden md:inline-flex";
         switchBtn.classList.add("hidden");
+        if (banner) banner.classList.add("hidden");
       } else {
         badge.textContent = "وضع تجريبي";
         badge.className = "px-3 py-1.5 rounded-xl text-[11px] font-extrabold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25 hidden md:inline-flex";
         switchBtn.classList.remove("hidden");
+        if (banner) banner.classList.add("hidden");
       }
     }
 
     async function patchUserDoc(partial) {
+      if (!userProfile) return;
       Object.assign(userProfile, partial);
       allUsersMap.set(userProfile.uid, userProfile);
       saveLocalState();
 
       if (isCloudMode && fbDb && currentUserUid) {
+        const cloudPayload = {
+          uid: userProfile.uid,
+          name: userProfile.name,
+          email: userProfile.email || "",
+          photoURL: userProfile.photoURL || "",
+          subject: userProfile.subject || "مذاكرة عامة",
+          isStudying: Boolean(userProfile.isStudying),
+          studyingSince: userProfile.studyingSince || null,
+          lastHeartbeat: userProfile.lastHeartbeat || Date.now(),
+          roomId: userProfile.roomId || null,
+          todayDate: userProfile.todayDate || getTodayKey(),
+          todaySeconds: Number(userProfile.todaySeconds) || 0,
+          weekId: userProfile.weekId || getWeekKey(),
+          weekSeconds: Number(userProfile.weekSeconds) || 0,
+          totalSeconds: Number(userProfile.totalSeconds) || 0,
+          dailyGoalMinutes: Number(userProfile.dailyGoalMinutes) || 120,
+          xp: Number(userProfile.xp) || 0,
+          ...partial
+        };
         try {
-          await setDoc(doc(fbDb, "users", currentUserUid), partial, { merge: true });
+          await setDoc(doc(fbDb, "users", currentUserUid), cloudPayload, { merge: true });
+          if (cloudSyncError) {
+            cloudSyncError = null;
+            updateSyncBadgeUI();
+          }
         } catch (err) {
           console.warn("Firestore patch error:", err);
+          cloudSyncError = err?.code || "permission-denied";
+          updateSyncBadgeUI();
         }
       }
     }
@@ -1232,11 +1482,30 @@
         fbUser.photoURL || ""
       );
 
+      const cached = loadLocalState(fbUser.uid);
+      const hasLocalRestorableTimer = Boolean(cached && isValidRestorableTimer(cached.timerState));
+      let restorableTimer = hasLocalRestorableTimer ? cached.timerState : null;
+
       try {
         const ref = doc(fbDb, "users", fbUser.uid);
         const snap = await getDoc(ref);
+        cloudSyncError = null;
+
         if (snap.exists()) {
           const d = snap.data() || {};
+          const cloudTodaySecs = d.todayDate === todayDate ? (Number(d.todaySeconds) || 0) : 0;
+          const cloudWeekSecs = d.weekId === weekId ? (Number(d.weekSeconds) || 0) : 0;
+          const cloudTotalSecs = Number(d.totalSeconds) || 0;
+          const cloudXP = Number(d.xp) || 0;
+
+          const localProf = cached?.profile;
+          const useLocalFresher = Boolean(
+            localProf &&
+            localProf.uid === fbUser.uid &&
+            hasLocalRestorableTimer &&
+            (Number(cached.savedAt) || 0) >= toMillis(d.lastHeartbeat)
+          );
+
           userProfile = {
             ...base,
             ...d,
@@ -1247,14 +1516,14 @@
             isStudying: false,
             studyingSince: null,
             lastHeartbeat: Date.now(),
-            roomId: null,
+            roomId: d.roomId || null,
             todayDate,
-            todaySeconds: d.todayDate === todayDate ? (Number(d.todaySeconds) || 0) : 0,
+            todaySeconds: useLocalFresher && localProf.todayDate === todayDate ? Math.max(cloudTodaySecs, Number(localProf.todaySeconds) || 0) : cloudTodaySecs,
             weekId,
-            weekSeconds: d.weekId === weekId ? (Number(d.weekSeconds) || 0) : 0,
-            totalSeconds: Number(d.totalSeconds) || 0,
+            weekSeconds: useLocalFresher && localProf.weekId === weekId ? Math.max(cloudWeekSecs, Number(localProf.weekSeconds) || 0) : cloudWeekSecs,
+            totalSeconds: useLocalFresher ? Math.max(cloudTotalSecs, Number(localProf.totalSeconds) || 0) : cloudTotalSecs,
             dailyGoalMinutes: Number(d.dailyGoalMinutes) || 120,
-            xp: Number(d.xp) || 0,
+            xp: useLocalFresher ? Math.max(cloudXP, Number(localProf.xp) || 0) : cloudXP,
             pomoDate: todayDate,
             pomoCount: d.pomoDate === todayDate ? (Number(d.pomoCount) || 0) : 0,
             joinedRoom: Boolean(d.joinedRoom),
@@ -1263,18 +1532,50 @@
             claimedChallenges: d.claimedChallenges && typeof d.claimedChallenges === "object" ? { ...d.claimedChallenges } : {}
           };
           userSessions = Array.isArray(d.recentSessions) ? [...d.recentSessions] : [];
+
+          if (!restorableTimer && d.isStudying && d.studyingSince) {
+            const sinceMs = toMillis(d.studyingSince);
+            const hbMs = toMillis(d.lastHeartbeat) || sinceMs;
+            if (sinceMs > 0 && d.todayDate === todayDate && (Date.now() - hbMs) < STALE_GUARD_MS) {
+              restorableTimer = {
+                isRunning: true,
+                timerMode: "open",
+                segmentStartMs: sinceMs,
+                syncedStartMs: sinceMs,
+                sessionAccumulatedSecs: 0,
+                pomoWorkMins: 25,
+                pomoBreakMins: 5,
+                pomoPhase: "work",
+                pomoRemainingSecs: 25 * 60,
+                subject: userProfile.subject,
+                activeRoomId: d.roomId || null,
+                savedDate: todayDate,
+                savedAt: Date.now()
+              };
+            }
+          }
+
+          const willResumeStudying = Boolean(
+            restorableTimer &&
+            restorableTimer.isRunning &&
+            (restorableTimer.timerMode !== "pomodoro" || restorableTimer.pomoPhase === "work")
+          );
+
           await setDoc(ref, {
+            uid: userProfile.uid,
             name: userProfile.name,
             email: userProfile.email,
             photoURL: userProfile.photoURL,
-            isStudying: false,
-            studyingSince: null,
-            lastHeartbeat: userProfile.lastHeartbeat,
-            roomId: null,
+            isStudying: willResumeStudying,
+            studyingSince: willResumeStudying ? (restorableTimer.syncedStartMs || restorableTimer.segmentStartMs || Date.now()) : null,
+            lastHeartbeat: Date.now(),
+            roomId: restorableTimer?.activeRoomId || null,
             todayDate,
             todaySeconds: userProfile.todaySeconds,
             weekId,
             weekSeconds: userProfile.weekSeconds,
+            totalSeconds: userProfile.totalSeconds,
+            xp: userProfile.xp,
             pomoDate: todayDate,
             pomoCount: userProfile.pomoCount
           }, { merge: true });
@@ -1285,7 +1586,7 @@
         }
       } catch (err) {
         console.warn("Could not read Firestore user profile, falling back to per-account local cache:", err);
-        const cached = loadLocalState(fbUser.uid);
+        cloudSyncError = err?.code || "permission-denied";
         if (cached && cached.profile) {
           const p = cached.profile;
           userProfile = {
@@ -1312,16 +1613,48 @@
           userProfile = base;
           userSessions = [];
         }
-        showToast("تم تسجيل الدخول بجوجل (تحقق من قواعد Firestore للمزامنة السحابية)", "amber");
+        showToast("تم تسجيل الدخول بجوجل — تحقق من قواعد Firestore لتفعيل المتصدرين لايف", "amber");
       }
 
       allUsersMap.set(userProfile.uid, userProfile);
-      saveLocalState(fbUser.uid);
+      return restorableTimer;
+    }
+
+    async function refreshLeaderboardFromCloud(showFeedback = false) {
+      if (!isCloudMode || !fbDb) {
+        renderLeaderboard();
+        if (showFeedback) showToast("تم تحديث لوحة المتصدرين ✨", "success");
+        return;
+      }
+
+      try {
+        const snapshot = await getDocs(collection(fbDb, "users"));
+        const nextMap = new Map();
+        snapshot.forEach((docSnap) => {
+          const d = docSnap.data();
+          nextMap.set(docSnap.id, { uid: docSnap.id, ...d });
+        });
+        if (userProfile) nextMap.set(userProfile.uid, userProfile);
+        allUsersMap = nextMap;
+        cloudSyncError = null;
+        updateSyncBadgeUI();
+        renderLeaderboard();
+        if (activeRoomId) renderInsideRoomMembers();
+        if (showFeedback) showToast(`تم تحديث المتصدرين (${nextMap.size} طالب) ✨`, "success");
+      } catch (err) {
+        console.warn("Leaderboard fetch error:", err);
+        cloudSyncError = err?.code || "permission-denied";
+        updateSyncBadgeUI();
+        renderLeaderboard();
+        if (showFeedback) showToast("تعذر جلب بيانات المتصدرين — تحقق من قواعد Firestore", "error");
+      }
     }
 
     function attachCloudListeners() {
       detachCloudListeners();
       if (!isCloudMode || !fbDb) return;
+
+      refreshLeaderboardFromCloud(false);
 
       try {
         unsubUsers = onSnapshot(collection(fbDb, "users"), (snapshot) => {
@@ -1330,12 +1663,18 @@
             const d = docSnap.data();
             nextMap.set(docSnap.id, { uid: docSnap.id, ...d });
           });
-          nextMap.set(userProfile.uid, userProfile);
+          if (userProfile) nextMap.set(userProfile.uid, userProfile);
           allUsersMap = nextMap;
+          if (cloudSyncError) {
+            cloudSyncError = null;
+            updateSyncBadgeUI();
+          }
           renderLeaderboard();
           if (activeRoomId) renderInsideRoomMembers();
         }, (err) => {
           console.warn("Users listener error:", err);
+          cloudSyncError = err?.code || "permission-denied";
+          updateSyncBadgeUI();
         });
 
         unsubRooms = onSnapshot(collection(fbDb, "rooms"), (snapshot) => {
@@ -1350,6 +1689,8 @@
         });
       } catch (err) {
         console.warn("Cloud listener attach error:", err);
+        cloudSyncError = err?.code || "firestore-error";
+        updateSyncBadgeUI();
       }
     }
 
@@ -1359,11 +1700,49 @@
       if (unsubRoomChat) { unsubRoomChat(); unsubRoomChat = null; }
     }
 
-    function startDemoSession() {
+    async function handleGoogleSignIn() {
+      const errorBox = document.getElementById("auth-error-box");
+      if (errorBox) errorBox.classList.add("hidden");
+
+      if (!isFirebaseConfigured || !fbAuth) {
+        openModal("setup-guide-modal");
+        return;
+      }
+
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+
+      try {
+        await signInWithPopup(fbAuth, provider);
+      } catch (err) {
+        console.warn("Google Sign-In error:", err);
+        const code = err?.code || "";
+        if (code === "auth/popup-blocked" || code === "auth/cancelled-popup-request") {
+          try {
+            await signInWithRedirect(fbAuth, provider);
+            return;
+          } catch (_) {}
+        }
+        if (errorBox) {
+          errorBox.classList.remove("hidden");
+          if (code === "auth/unauthorized-domain") {
+            errorBox.textContent = "⚠️ هذا النطاق غير مضاف في Authorized Domains داخل Firebase Console > Authentication > Settings.";
+          } else if (code === "auth/popup-closed-by-user") {
+            errorBox.textContent = "تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.";
+          } else {
+            errorBox.textContent = `تعذر تسجيل الدخول بجوجل (${code || "خطأ غير معروف"}). يمكنك تجربة الوضع التجريبي.`;
+          }
+        }
+      }
+    }
+
+    async function startDemoSession(isAutoRestore = false) {
       detachCloudListeners();
       resetTransientState();
       isCloudMode = false;
+      cloudSyncError = null;
       currentUserUid = "demo-user";
+      try { localStorage.setItem(LAST_MODE_KEY, "demo"); } catch (_) {}
 
       const saved = loadLocalState("demo-user");
       const todayDate = getTodayKey();
@@ -1405,50 +1784,20 @@
       updateSyncBadgeUI();
       document.getElementById("auth-screen").classList.add("hidden");
       startMainLoop();
-      showToast("أهلاً بك في الوضع التجريبي! ابدأ المذاكرة الآن 🚀", "success");
-    }
 
-    async function handleGoogleSignIn() {
-      const errBox = document.getElementById("auth-error-box");
-      errBox.classList.add("hidden");
-
-      if (!isFirebaseConfigured || !fbAuth) {
-        document.getElementById("setup-guide-modal").classList.remove("hidden");
-        document.getElementById("setup-guide-modal").classList.add("flex");
-        return;
-      }
-
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: "select_account" });
-
-      try {
-        await signInWithPopup(fbAuth, provider);
-      } catch (err) {
-        const code = err?.code || "";
-        if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
-          try {
-            await signInWithRedirect(fbAuth, provider);
-            return;
-          } catch (redirErr) {
-            errBox.textContent = "تعذر فتح نافذة تسجيل الدخول بجوجل في بيئة المعاينة الحالية. يمكنك تجربة الوضع التجريبي أو فتح الموقع على GitHub Pages.";
-            errBox.classList.remove("hidden");
-            return;
-          }
-        }
-        if (code === "auth/unauthorized-domain") {
-          errBox.textContent = "⚠️ هذا النطاق غير مصرح به في Firebase. أضفه من Authentication > Settings > Authorized domains، أو استخدم الوضع التجريبي الآن.";
-        } else if (code === "auth/popup-closed-by-user") {
-          errBox.textContent = "تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.";
-        } else {
-          errBox.textContent = `حدث خطأ أثناء تسجيل الدخول بجوجل (${code || "unknown"}). يمكنك استخدام الوضع التجريبي الآن.`;
-        }
-        errBox.classList.remove("hidden");
+      const restored = await restoreTimerFromSnapshot(saved?.timerState);
+      if (restored && isRunning) {
+        showToast("تم استكمال المؤقت الشغال تلقائياً ⏱️✨", "success");
+      } else if (!isAutoRestore) {
+        showToast("أهلاً بك في الوضع التجريبي! ابدأ المذاكرة الآن 🚀", "success");
       }
     }
 
     async function handleSignOut() {
       if (isRunning) await pauseTimer(true);
       if (activeRoomId) await leaveCurrentRoom(true);
+      saveLocalState(currentUserUid, false);
+      try { localStorage.removeItem(LAST_MODE_KEY); } catch (_) {}
       detachCloudListeners();
 
       if (isCloudMode && fbAuth) {
@@ -1456,6 +1805,7 @@
       }
 
       isCloudMode = false;
+      cloudSyncError = null;
       currentUserUid = null;
       resetTransientState();
       userProfile = createEmptyProfile("guest", "طالب مجتهد", "", "");
@@ -1466,12 +1816,10 @@
     }
 
     // =========================================================================
-    // 7. LIVE TIMER & ACCURATE XP CALCULATION
+    // 7. LIVE TIMER & XP CALCULATION ENGINE
     // =========================================================================
     function isStudyingActive() {
-      if (!isRunning) return false;
-      if (timerMode === "pomodoro" && pomoPhase === "break") return false;
-      return true;
+      return Boolean(isRunning && (timerMode === "open" || pomoPhase === "work"));
     }
 
     function getSegmentElapsedSecs() {
@@ -1484,58 +1832,84 @@
       return Math.max(0, Math.floor((Date.now() - syncedStartMs) / 1000));
     }
 
-    // Accurate cumulative XP gain: 1 XP per 30 seconds studied (2 XP / minute), never loses partial minutes
+    // Cumulative XP calculation: 1 XP per 30 seconds (= 2 XP/min), zero lost seconds across pauses
     function calcStudyXPGain(prevTotalSecs, addedSecs) {
-      const prev = Math.max(0, Number(prevTotalSecs) || 0);
-      const added = Math.max(0, Number(addedSecs) || 0);
-      return Math.floor((prev + added) / 30) - Math.floor(prev / 30);
+      const prevUnits = Math.floor((Number(prevTotalSecs) || 0) / 30);
+      const nextUnits = Math.floor(((Number(prevTotalSecs) || 0) + Math.max(0, Number(addedSecs) || 0)) / 30);
+      return Math.max(0, nextUnits - prevUnits);
     }
 
     function getLiveXP() {
+      if (!userProfile) return 0;
       const baseXP = Number(userProfile.xp) || 0;
+      const liveGain = calcStudyXPGain(userProfile.totalSeconds, getUnsyncedStudySecs());
+      return baseXP + liveGain;
+    }
+
+    function getLevelInfo(xp) {
+      const safeXP = Math.max(0, Number(xp) || 0);
+      let current = LEVELS[0];
+      let next = LEVELS[1];
+      for (let i = 0; i < LEVELS.length; i++) {
+        if (safeXP >= LEVELS[i].minXP) {
+          current = LEVELS[i];
+          next = LEVELS[i + 1] || null;
+        }
+      }
+      if (!next) {
+        return { ...current, progressPct: 100, xpInLevel: safeXP - current.minXP, xpNeeded: 1, nextMinXP: current.minXP };
+      }
+      const span = Math.max(1, next.minXP - current.minXP);
+      const xpInLevel = safeXP - current.minXP;
+      const progressPct = Math.min(100, Math.round((xpInLevel / span) * 100));
+      return { ...current, progressPct, xpInLevel, xpNeeded: span, nextMinXP: next.minXP };
+    }
+
+    async function sendHeartbeat() {
+      if (!userProfile || !isStudyingActive()) return;
+      const now = Date.now();
       const unsynced = getUnsyncedStudySecs();
-      return baseXP + calcStudyXPGain(userProfile.totalSeconds, unsynced);
-    }
 
-    function applyDateRollover() {
-      const todayDate = getTodayKey();
-      const weekId = getWeekKey();
-      if (userProfile.todayDate !== todayDate) {
-        userProfile.todayDate = todayDate;
-        userProfile.todaySeconds = 0;
-      }
-      if (userProfile.pomoDate !== todayDate) {
-        userProfile.pomoDate = todayDate;
-        userProfile.pomoCount = 0;
-      }
-      if (userProfile.weekId !== weekId) {
-        userProfile.weekId = weekId;
-        userProfile.weekSeconds = 0;
-      }
-    }
+      if (unsynced > 0) {
+        applyDateRollover();
+        const xpGain = calcStudyXPGain(userProfile.totalSeconds, unsynced);
+        userProfile.todaySeconds += unsynced;
+        userProfile.weekSeconds += unsynced;
+        userProfile.totalSeconds += unsynced;
+        userProfile.xp = (Number(userProfile.xp) || 0) + xpGain;
+        syncedStartMs = now;
+        userProfile.studyingSince = now;
+        userProfile.lastHeartbeat = now;
 
-    function getCurrentDisplayedTimerSecs() {
-      const seg = getSegmentElapsedSecs();
-      if (timerMode === "open") {
-        return sessionAccumulatedSecs + seg;
+        await patchUserDoc({
+          isStudying: true,
+          studyingSince: now,
+          lastHeartbeat: now,
+          todayDate: userProfile.todayDate,
+          todaySeconds: userProfile.todaySeconds,
+          weekId: userProfile.weekId,
+          weekSeconds: userProfile.weekSeconds,
+          totalSeconds: userProfile.totalSeconds,
+          xp: userProfile.xp
+        });
+        checkGamification(true);
+      } else {
+        userProfile.lastHeartbeat = now;
+        await patchUserDoc({ isStudying: true, lastHeartbeat: now });
       }
-      return Math.max(0, pomoRemainingSecs - seg);
-    }
-
-    function getTotalSessionStudySecs() {
-      const seg = isStudyingActive() ? getSegmentElapsedSecs() : 0;
-      return sessionAccumulatedSecs + seg;
     }
 
     async function startTimer() {
-      if (isRunning) return;
+      if (isRunning || !userProfile) return;
       applyDateRollover();
 
       const now = Date.now();
       const hour = new Date().getHours();
       if (hour >= 0 && hour < 5) userProfile.studiedAtNight = true;
 
-      const subject = document.getElementById("subject-input").value.trim() || "مذاكرة عامة";
+      const subjectInput = document.getElementById("subject-input");
+      const subject = (subjectInput?.value || "").trim() || "مذاكرة عامة";
+
       isRunning = true;
       segmentStartMs = now;
 
@@ -1552,6 +1926,8 @@
           subject,
           studiedAtNight: userProfile.studiedAtNight
         });
+      } else {
+        saveLocalState();
       }
 
       if (heartbeatInterval) clearInterval(heartbeatInterval);
@@ -1562,42 +1938,13 @@
       showToast(timerMode === "pomodoro" && pomoPhase === "break" ? "بدأت الاستراحة! استرخِ قليلاً ☕" : "بدأ المؤقت المباشر! بالتوفيق في المذاكرة 🔥", "success");
     }
 
-    async function sendHeartbeat() {
-      if (!isStudyingActive()) return;
-      const now = Date.now();
-      const unsynced = getUnsyncedStudySecs();
-
-      if (unsynced > 0) {
-        applyDateRollover();
-        const xpGain = calcStudyXPGain(userProfile.totalSeconds, unsynced);
-        userProfile.todaySeconds += unsynced;
-        userProfile.weekSeconds += unsynced;
-        userProfile.totalSeconds += unsynced;
-        userProfile.xp = (Number(userProfile.xp) || 0) + xpGain;
-        syncedStartMs = now;
-        userProfile.studyingSince = now;
-      }
-
-      userProfile.lastHeartbeat = now;
-      await patchUserDoc({
-        isStudying: true,
-        studyingSince: userProfile.studyingSince || now,
-        lastHeartbeat: now,
-        todayDate: userProfile.todayDate,
-        todaySeconds: userProfile.todaySeconds,
-        weekId: userProfile.weekId,
-        weekSeconds: userProfile.weekSeconds,
-        totalSeconds: userProfile.totalSeconds,
-        xp: userProfile.xp
-      });
-      checkGamification();
-    }
-
-    async function pauseTimer(silent = false) {
-      if (!isRunning) return;
+    async function pauseTimer(silent = false, capToPomoRemaining = false) {
+      if (!isRunning || !userProfile) return;
       const wasStudying = isStudyingActive();
-      const segSecs = getSegmentElapsedSecs();
-      const unsynced = getUnsyncedStudySecs();
+      const rawSegSecs = getSegmentElapsedSecs();
+      const rawUnsynced = getUnsyncedStudySecs();
+      const segSecs = capToPomoRemaining && timerMode === "pomodoro" ? Math.min(rawSegSecs, pomoRemainingSecs) : rawSegSecs;
+      const unsynced = capToPomoRemaining && timerMode === "pomodoro" ? Math.min(rawUnsynced, pomoRemainingSecs) : rawUnsynced;
       let xpGain = 0;
 
       isRunning = false;
@@ -1632,43 +1979,59 @@
         });
       } else if (timerMode === "pomodoro" && pomoPhase === "break") {
         pomoRemainingSecs = Math.max(0, pomoRemainingSecs - segSecs);
+        saveLocalState();
       }
 
       updateTimerButtonsUI();
       updateTimerDisplayUI();
-      checkGamification();
+      checkGamification(true);
       if (!silent) {
         showToast(xpGain > 0 ? `تم إيقاف المؤقت وحفظ وقتك (+${xpGain} XP) ✨` : "تم إيقاف المؤقت وحفظ وقتك", "info");
       }
     }
 
     async function finishSession() {
+      if (!userProfile) return;
       if (isRunning) await pauseTimer(true);
-      const totalDur = sessionAccumulatedSecs;
-      if (totalDur <= 0) {
-        showToast("ابدأ المذاكرة أولاً لحفظ جلسة جديدة!", "info");
+
+      const duration = sessionAccumulatedSecs;
+      if (duration < 5) {
+        sessionAccumulatedSecs = 0;
+        if (timerMode === "pomodoro") {
+          pomoPhase = "work";
+          pomoRemainingSecs = pomoWorkMins * 60;
+        }
+        saveLocalState();
+        updateTimerButtonsUI();
+        updateTimerDisplayUI();
+        showToast("الجلسة قصيرة جداً للحفظ (أقل من 5 ثوانٍ)", "info");
         return;
       }
 
-      const subject = document.getElementById("subject-input").value.trim() || "مذاكرة عامة";
-      const sessionObj = {
-        id: `sess-${Date.now()}`,
+      const subject = (document.getElementById("subject-input")?.value || "").trim() || userProfile.subject || "مذاكرة عامة";
+      const sessionEntry = {
+        id: `sess_${Date.now()}`,
         subject,
-        durationSeconds: totalDur,
+        duration,
         mode: timerMode,
-        completedAt: Date.now()
+        endedAt: Date.now()
       };
 
-      userSessions.unshift(sessionObj);
-      if (userSessions.length > 30) userSessions = userSessions.slice(0, 30);
-
+      userSessions.unshift(sessionEntry);
+      userSessions = userSessions.slice(0, 30);
       sessionAccumulatedSecs = 0;
+
       if (timerMode === "pomodoro") {
         pomoPhase = "work";
         pomoRemainingSecs = pomoWorkMins * 60;
+        updatePomodoroPhaseUI();
       }
 
-      await patchUserDoc({ recentSessions: userSessions.slice(0, 20) });
+      await patchUserDoc({
+        recentSessions: userSessions.slice(0, 20),
+        isStudying: false,
+        studyingSince: null
+      });
 
       playChime();
       renderSessionsList();
@@ -1676,12 +2039,12 @@
       updateTimerDisplayUI();
       updateStatsUI();
       checkGamification(true);
-      showToast(`عااش! تم حفظ جلسة "${subject}" (${formatDurationArabic(totalDur)}) 🎉`, "success");
+      showToast(`تم حفظ جلسة "${subject}" (${formatDurationArabic(duration)}) بنجاح 🎉`, "success");
     }
 
     async function handlePomodoroPhaseComplete() {
       const completedPhase = pomoPhase;
-      await pauseTimer(true);
+      await pauseTimer(true, true);
       playChime();
 
       if (completedPhase === "work") {
@@ -1700,6 +2063,7 @@
         pomoPhase = "work";
         pomoRemainingSecs = pomoWorkMins * 60;
       }
+      saveLocalState();
       updatePomodoroPhaseUI();
       updateTimerDisplayUI();
       checkGamification(true);
@@ -1709,139 +2073,131 @@
       if (timerMode === mode) return;
       if (isRunning) pauseTimer(true);
       timerMode = mode;
-      const openBtn = document.getElementById("mode-open-btn");
-      const pomoBtn = document.getElementById("mode-pomodoro-btn");
-      const pomoControls = document.getElementById("pomodoro-controls");
 
-      if (mode === "open") {
-        openBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm";
-        pomoBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400";
-        pomoControls.classList.add("hidden");
-      } else {
-        pomoBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm";
-        openBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400";
-        pomoControls.classList.remove("hidden");
+      if (mode === "pomodoro") {
         pomoPhase = "work";
         pomoRemainingSecs = pomoWorkMins * 60;
-        updatePomodoroPhaseUI();
       }
+      applyTimerModeUIOnly(mode);
+      saveLocalState();
       updateTimerDisplayUI();
     }
 
     function updatePomodoroPhaseUI() {
       const badge = document.getElementById("pomo-phase-badge");
+      if (!badge) return;
       if (pomoPhase === "work") {
-        badge.textContent = "وقت المذاكرة 🎯";
+        badge.textContent = `وقت المذاكرة 🎯 (${pomoWorkMins} د)`;
         badge.className = "px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400";
       } else {
-        badge.textContent = "وقت الاستراحة ☕";
+        badge.textContent = `وقت الاستراحة ☕ (${pomoBreakMins} د)`;
         badge.className = "px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
       }
     }
 
     function updateTimerButtonsUI() {
-      const startBtn = document.getElementById("start-pause-btn");
-      const startIcon = document.getElementById("start-pause-icon");
-      const startLabel = document.getElementById("start-pause-label");
+      const btn = document.getElementById("start-pause-btn");
+      const icon = document.getElementById("start-pause-icon");
+      const label = document.getElementById("start-pause-label");
       const finishBtn = document.getElementById("finish-session-btn");
-      const card = document.getElementById("timer-card");
+      const timerCard = document.getElementById("timer-card");
       const statusBadge = document.getElementById("timer-status-badge");
       const statusDot = document.getElementById("timer-status-dot");
       const statusText = document.getElementById("timer-status-text");
-      const miniBtn = document.getElementById("room-mini-start-pause-btn");
+      const roomMiniBtn = document.getElementById("room-mini-start-pause-btn");
+
+      const currentTotalSession = sessionAccumulatedSecs + (isStudyingActive() ? getSegmentElapsedSecs() : 0);
 
       if (isRunning) {
-        startBtn.className = "w-full py-3.5 px-6 rounded-2xl font-extrabold text-base text-white bg-gradient-to-r from-amber-500 to-orange-500 shadow-lg flex items-center justify-center gap-2 active:scale-[0.99] transition-all";
-        startIcon.textContent = "⏸";
-        startLabel.textContent = "إيقاف مؤقت";
-        miniBtn.textContent = "⏸ إيقاف";
-        miniBtn.className = "px-3 py-1 rounded-xl text-xs font-extrabold bg-amber-500 text-white";
-
+        btn.className = "w-full py-3.5 px-6 rounded-2xl font-extrabold text-base text-white bg-gradient-to-r from-amber-500 to-orange-500 shadow-lg flex items-center justify-center gap-2 active:scale-[0.99] transition-all";
+        icon.textContent = "⏸";
+        label.textContent = "إيقاف مؤقت";
+        if (roomMiniBtn) {
+          roomMiniBtn.textContent = "⏸ إيقاف";
+          roomMiniBtn.className = "px-3 py-1 rounded-xl text-xs font-extrabold bg-amber-500 text-white";
+        }
         if (isStudyingActive()) {
-          card.classList.add("studying-glow");
+          timerCard.classList.add("studying-glow");
           statusBadge.className = "mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
           statusDot.className = "w-2 h-2 rounded-full bg-emerald-500 animate-ping";
-          statusText.textContent = "بيذاكر الآن • LIVE";
+          statusText.textContent = "بتذاكر الآن لايف 🔥";
         } else {
-          card.classList.remove("studying-glow");
+          timerCard.classList.remove("studying-glow");
           statusBadge.className = "mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-sky-500/15 text-sky-600 dark:text-sky-400";
           statusDot.className = "w-2 h-2 rounded-full bg-sky-500 animate-pulse";
-          statusText.textContent = "في استراحة ☕";
+          statusText.textContent = "استراحة بومودورو ☕";
         }
       } else {
-        card.classList.remove("studying-glow");
-        startBtn.className = "w-full py-3.5 px-6 rounded-2xl font-extrabold text-base text-white bg-gradient-to-r from-indigo-600 to-violet-600 shadow-lg flex items-center justify-center gap-2 active:scale-[0.99] transition-all";
-        startIcon.textContent = "▶";
-        startLabel.textContent = sessionAccumulatedSecs > 0 ? "استكمال المذاكرة" : "ابدأ المذاكرة";
-        miniBtn.textContent = "▶ ابدأ";
-        miniBtn.className = "px-3 py-1 rounded-xl text-xs font-extrabold bg-indigo-600 text-white";
-
+        btn.className = "w-full py-3.5 px-6 rounded-2xl font-extrabold text-base text-white bg-gradient-to-r from-indigo-600 to-violet-600 shadow-lg flex items-center justify-center gap-2 active:scale-[0.99] transition-all";
+        icon.textContent = "▶";
+        label.textContent = currentTotalSession > 0 ? "استكمال المذاكرة" : "ابدأ المذاكرة";
+        if (roomMiniBtn) {
+          roomMiniBtn.textContent = "▶ ابدأ";
+          roomMiniBtn.className = "px-3 py-1 rounded-xl text-xs font-extrabold bg-indigo-600 text-white";
+        }
+        timerCard.classList.remove("studying-glow");
         statusBadge.className = "mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-500";
         statusDot.className = "w-2 h-2 rounded-full bg-slate-400";
-        statusText.textContent = sessionAccumulatedSecs > 0 ? "متوقف مؤقتاً" : "جاهز للمذاكرة";
+        statusText.textContent = currentTotalSession > 0 ? "متوقف مؤقتاً" : "جاهز للمذاكرة";
       }
 
-      const canFinish = getTotalSessionStudySecs() > 0;
+      const canFinish = currentTotalSession >= 5 || isRunning;
       finishBtn.disabled = !canFinish;
       finishBtn.className = canFinish
-        ? "w-full py-3.5 px-6 rounded-2xl font-extrabold text-base bg-emerald-500/15 hover:bg-emerald-600 text-emerald-700 dark:text-emerald-400 hover:text-white border border-emerald-500/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+        ? "w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-emerald-500/15 hover:bg-emerald-600 text-emerald-700 dark:text-emerald-400 hover:text-white border border-emerald-500/30 flex items-center justify-center gap-2 transition-all"
         : "w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700 cursor-not-allowed flex items-center justify-center gap-2 transition-all";
     }
 
     function updateTimerDisplayUI() {
-      const secs = getCurrentDisplayedTimerSecs();
-      const formatted = formatHMS(secs);
-      document.getElementById("timer-display").textContent = formatted;
-      document.getElementById("room-mini-timer").textContent = formatted;
+      if (!userProfile) return;
+      const displayEl = document.getElementById("timer-display");
+      const miniEl = document.getElementById("room-mini-timer");
+      const ringEl = document.getElementById("timer-progress-ring");
+      const subtitleEl = document.getElementById("timer-ring-subtitle");
 
-      // Trigger Pomodoro phase transition if countdown hit 0
-      if (timerMode === "pomodoro" && isRunning && secs <= 0) {
-        handlePomodoroPhaseComplete();
-        return;
-      }
-
-      // Ring progress calculation
-      const ring = document.getElementById("timer-progress-ring");
-      const subtitle = document.getElementById("timer-ring-subtitle");
-      let ratio = 0;
+      const segSecs = getSegmentElapsedSecs();
 
       if (timerMode === "open") {
+        const currentSessionSecs = sessionAccumulatedSecs + (isStudyingActive() ? segSecs : 0);
+        const formatted = formatHMS(currentSessionSecs);
+        displayEl.textContent = formatted;
+        if (miniEl) miniEl.textContent = formatted;
+
+        const goalSecs = Math.max(60, (Number(userProfile.dailyGoalMinutes) || 120) * 60);
         const liveToday = userProfile.todaySeconds + getUnsyncedStudySecs();
-        const goalSecs = Math.max(60, (userProfile.dailyGoalMinutes || 120) * 60);
-        ratio = Math.min(1, liveToday / goalSecs);
-        const pct = Math.min(100, Math.round(ratio * 100));
-        ring.setAttribute("stroke", isStudyingActive() ? "#10b981" : "#6366f1");
-        subtitle.textContent = `تقدم الهدف اليومي: ${pct}%`;
+        const pct = Math.min(1, liveToday / goalSecs);
+        ringEl.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - pct));
+        ringEl.style.stroke = isStudyingActive() ? "#10b981" : "#6366f1";
+        subtitleEl.textContent = `تقدم الهدف اليومي: ${Math.round(pct * 100)}%`;
       } else {
-        const totalPhase = (pomoPhase === "work" ? pomoWorkMins : pomoBreakMins) * 60;
-        ratio = totalPhase > 0 ? Math.min(1, Math.max(0, 1 - (secs / totalPhase))) : 0;
-        ring.setAttribute("stroke", pomoPhase === "work" ? "#6366f1" : "#10b981");
-        subtitle.textContent = pomoPhase === "work" ? `بومودورو: ${pomoWorkMins} دقيقة` : `استراحة: ${pomoBreakMins} دقيقة`;
+        const remaining = Math.max(0, pomoRemainingSecs - (isRunning ? segSecs : 0));
+        const formatted = formatHMS(remaining);
+        displayEl.textContent = formatted;
+        if (miniEl) miniEl.textContent = formatted;
+
+        const phaseTotal = (pomoPhase === "work" ? pomoWorkMins : pomoBreakMins) * 60;
+        const pct = Math.min(1, Math.max(0, 1 - remaining / Math.max(1, phaseTotal)));
+        ringEl.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - pct));
+        ringEl.style.stroke = pomoPhase === "work" ? "#6366f1" : "#10b981";
+        subtitleEl.textContent = pomoPhase === "work" ? `متبقي من البومودورو • ${Math.round(pct * 100)}%` : `وقت الاستراحة ☕ • ${Math.round(pct * 100)}%`;
+
+        if (isRunning && remaining <= 0) {
+          handlePomodoroPhaseComplete();
+        }
       }
-
-      ring.style.strokeDasharray = `${RING_CIRCUMFERENCE}`;
-      ring.style.strokeDashoffset = `${RING_CIRCUMFERENCE * (1 - ratio)}`;
-
-      // Update browser tab title when running
-      if (isRunning) {
-        document.title = `${formatted} • ذاكر لايف`;
-      } else {
-        document.title = "ذاكر لايف | Zaker Live - مؤقت المذاكرة المباشر والمتصدرين";
-      }
-
-      updateTimerButtonsUI();
     }
 
     function updateStatsUI() {
+      if (!userProfile) return;
       const unsynced = getUnsyncedStudySecs();
       const liveToday = userProfile.todaySeconds + unsynced;
       const liveWeek = userProfile.weekSeconds + unsynced;
-      const liveTotal = userProfile.totalSeconds + unsynced;
+      const liveAll = userProfile.totalSeconds + unsynced;
 
       document.getElementById("stat-today").textContent = formatHMS(liveToday);
       document.getElementById("timer-today-mini").textContent = formatHMS(liveToday);
       document.getElementById("stat-week").textContent = formatHMS(liveWeek);
-      document.getElementById("stat-total").textContent = formatHMS(liveTotal);
+      document.getElementById("stat-total").textContent = formatHMS(liveAll);
 
       const goalMins = Math.max(10, Number(userProfile.dailyGoalMinutes) || 120);
       const todayMins = Math.floor(liveToday / 60);
@@ -1849,28 +2205,58 @@
       document.getElementById("stat-goal-pct").textContent = `${pct}%`;
       document.getElementById("stat-goal-bar").style.width = `${pct}%`;
       document.getElementById("stat-goal-text").textContent = `${todayMins} / ${goalMins} دقيقة`;
+
+      // Update Header XP & Level live
+      const liveXP = getLiveXP();
+      const lvl = getLevelInfo(liveXP);
+      document.getElementById("header-level-badge").textContent = `Lv.${lvl.level}`;
+      document.getElementById("header-level-title").textContent = lvl.title;
+      document.getElementById("header-xp-text").textContent = `${liveXP} XP`;
+      document.getElementById("header-xp-bar").style.width = `${lvl.progressPct}%`;
+
+      if (lvl.level > lastKnownLevel) {
+        if (lastKnownLevel > 0) {
+          launchConfetti();
+          playChime();
+          showToast(`🎉 مبروك! ارتقيت للمستوى ${lvl.level} (${lvl.title})!`, "amber");
+        }
+        lastKnownLevel = lvl.level;
+      }
+    }
+
+    function renderProfileUI() {
+      if (!userProfile) return;
+      document.getElementById("header-user-name").textContent = userProfile.name;
+      document.getElementById("header-user-avatar-wrap").innerHTML = renderAvatarHTML(userProfile.name, userProfile.photoURL, "w-7 h-7 text-xs");
+      document.getElementById("modal-avatar-wrap").innerHTML = renderAvatarHTML(userProfile.name, userProfile.photoURL, "w-12 h-12 text-base");
+      document.getElementById("modal-display-name").textContent = userProfile.name;
+      document.getElementById("modal-email").textContent = userProfile.email || "وضع تجريبي محلي";
+      document.getElementById("profile-name-input").value = userProfile.name;
+      document.getElementById("profile-goal-input").value = userProfile.dailyGoalMinutes || 120;
+      const subjectInput = document.getElementById("subject-input");
+      if (subjectInput && !isRunning) subjectInput.value = userProfile.subject || "مذاكرة عامة";
     }
 
     function renderSessionsList() {
       const list = document.getElementById("sessions-list");
-      const badge = document.getElementById("sessions-count-badge");
-      badge.textContent = `${userSessions.length} جلسة`;
+      const countBadge = document.getElementById("sessions-count-badge");
+      countBadge.textContent = `${userSessions.length} جلسة`;
 
       if (!userSessions.length) {
         list.innerHTML = `<div class="text-center py-6 text-xs text-slate-400">لسه مفيش جلسات محفوظة. ابدأ أول جلسة دلوقتي! 🚀</div>`;
         return;
       }
 
-      list.innerHTML = userSessions.map((s) => {
-        const dt = new Date(s.completedAt || Date.now());
+      list.innerHTML = userSessions.slice(0, 15).map((s) => {
+        const dt = new Date(s.endedAt || Date.now());
         const timeStr = dt.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
         return `
-          <div class="p-3 rounded-2xl bg-slate-50 dark:bg-navy-800/70 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-between gap-3">
+          <div class="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-navy-800/70 border border-slate-200/70 dark:border-slate-700/60">
             <div class="min-w-0">
-              <p class="text-xs sm:text-sm font-extrabold truncate">${escapeHtml(s.subject)}</p>
-              <p class="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">${s.mode === "pomodoro" ? "🍅 بومودورو" : "⏱️ مؤقت مفتوح"} • ${timeStr}</p>
+              <p class="text-xs sm:text-sm font-extrabold truncate">${escapeHtml(s.subject || "مذاكرة")}</p>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">${s.mode === "pomodoro" ? "🍅 بومودورو" : "⏱️ مفتوح"} • ${timeStr}</p>
             </div>
-            <span class="font-mono text-xs font-extrabold px-2.5 py-1 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 shrink-0" dir="ltr">${formatHMS(s.durationSeconds)}</span>
+            <span class="shrink-0 px-2.5 py-1 rounded-xl text-xs font-mono font-extrabold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400" dir="ltr">${formatHMS(s.duration)}</span>
           </div>
         `;
       }).join("");
@@ -1884,7 +2270,7 @@
       const todayKey = getTodayKey();
       const weekKey = getWeekKey();
 
-      if (u.uid === userProfile.uid) {
+      if (userProfile && u.uid === userProfile.uid) {
         const unsynced = getUnsyncedStudySecs();
         return {
           ...userProfile,
@@ -1896,9 +2282,11 @@
         };
       }
 
-      const freshHeartbeat = !u.lastHeartbeat || (now - u.lastHeartbeat) < STALE_GUARD_MS;
-      const liveStudying = Boolean(u.isStudying && u.studyingSince && freshHeartbeat);
-      const extra = liveStudying ? Math.max(0, Math.floor((now - u.studyingSince) / 1000)) : 0;
+      const hbMs = toMillis(u.lastHeartbeat);
+      const sinceMs = toMillis(u.studyingSince);
+      const freshHeartbeat = !hbMs || (now - hbMs) < STALE_GUARD_MS;
+      const liveStudying = Boolean(u.isStudying && sinceMs > 0 && freshHeartbeat);
+      const extra = liveStudying ? Math.min(12 * 3600, Math.max(0, Math.floor((now - sinceMs) / 1000))) : 0;
 
       const baseToday = u.todayDate === todayKey ? (Number(u.todaySeconds) || 0) : 0;
       const baseWeek = u.weekId === weekKey ? (Number(u.weekSeconds) || 0) : 0;
@@ -1921,26 +2309,37 @@
     }
 
     function renderLeaderboard() {
+      if (!userProfile) return;
       const allMetrics = Array.from(allUsersMap.values()).map(computeLiveUserMetrics);
       const activeCount = allMetrics.filter((m) => m.liveStudying).length;
       document.getElementById("header-live-count").textContent = activeCount;
       document.getElementById("lb-active-studiers-count").textContent = activeCount;
 
-      // Global rank for current user
-      const globalSorted = [...allMetrics].sort((a, b) => getMetricValueByFilter(b) - getMetricValueByFilter(a));
+      const globalSorted = [...allMetrics].sort((a, b) => {
+        const diff = getMetricValueByFilter(b) - getMetricValueByFilter(a);
+        if (diff !== 0) return diff;
+        const studyDiff = (b.liveStudying ? 1 : 0) - (a.liveStudying ? 1 : 0);
+        if (studyDiff !== 0) return studyDiff;
+        return (b.liveXP || 0) - (a.liveXP || 0);
+      });
+
       const myRankIdx = globalSorted.findIndex((m) => m.uid === userProfile.uid);
       const myRank = myRankIdx >= 0 ? myRankIdx + 1 : 1;
       document.getElementById("stat-rank-mini").textContent = `الترتيب #${myRank}`;
 
-      if (previousRank !== null && myRank < previousRank && isStudyingActive()) {
+      if (lastKnownRank !== null && myRank < lastKnownRank && isStudyingActive()) {
         showToast(`🚀 عاش! تقدمت للمركز #${myRank} في لوحة المتصدرين!`, "amber");
       }
-      previousRank = myRank;
+      lastKnownRank = myRank;
 
-      // Apply scope + search filter
+      // Apply scope & search filter
       let filtered = globalSorted;
       if (lbScope === "room") {
-        filtered = activeRoomId ? filtered.filter((m) => m.roomId === activeRoomId) : [];
+        if (activeRoomId) {
+          filtered = filtered.filter((m) => m.roomId === activeRoomId);
+        } else {
+          filtered = [];
+        }
       }
       if (lbSearch.trim()) {
         const q = lbSearch.trim().toLowerCase();
@@ -1951,25 +2350,30 @@
       const podiumEl = document.getElementById("podium-grid");
       const top3 = filtered.slice(0, 3);
       if (!top3.length) {
-        podiumEl.innerHTML = `<div class="sm:col-span-3 text-center py-6 text-xs font-bold text-slate-400">${lbScope === "room" && !activeRoomId ? "انضم لغرفة مذاكرة أولاً لتظهر قائمة غرفتك هنا 🏠" : "لا يوجد طلاب مطابقون للبحث."}</div>`;
+        podiumEl.innerHTML = `<div class="sm:col-span-3 text-center py-6 text-xs text-slate-400">${lbScope === "room" && !activeRoomId ? "انضم لغرفة مذاكرة أولاً لعرض متصدري غرفتك 🏠" : "لا يوجد طلاب مطابقون للبحث حالياً"}</div>`;
       } else {
-        const medals = [
-          { icon: "🥇", border: "border-amber-400/60 bg-gradient-to-b from-amber-500/15 to-transparent", badge: "bg-amber-400 text-slate-950" },
-          { icon: "🥈", border: "border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-navy-800/70", badge: "bg-slate-300 text-slate-900" },
-          { icon: "🥉", border: "border-orange-400/50 bg-orange-500/10", badge: "bg-orange-400 text-slate-950" }
+        const medals = ["🥇", "🥈", "🥉"];
+        const ringStyles = [
+          "border-amber-400/60 bg-gradient-to-b from-amber-500/15 to-transparent sm:order-2 sm:-translate-y-2",
+          "border-slate-400/50 bg-gradient-to-b from-slate-400/10 to-transparent sm:order-1",
+          "border-orange-500/40 bg-gradient-to-b from-orange-500/10 to-transparent sm:order-3"
         ];
-        podiumEl.innerHTML = top3.map((u, idx) => {
-          const m = medals[idx];
-          const isMe = u.uid === userProfile.uid;
-          const secs = getMetricValueByFilter(u);
+        podiumEl.innerHTML = top3.map((m, idx) => {
+          const val = getMetricValueByFilter(m);
+          const isMe = m.uid === userProfile.uid;
           return `
-            <div class="p-4 rounded-2xl border ${m.border} ${idx === 0 ? "sm:-translate-y-1 shadow-md" : ""} flex flex-col items-center text-center relative">
-              <span class="absolute top-3 left-3 text-lg">${m.icon}</span>
-              ${u.liveStudying ? `<span class="absolute top-3 right-3 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>لايف</span>` : ""}
-              <div class="mt-2 mb-2">${renderAvatarHTML(u, "w-12 h-12 text-base")}</div>
-              <p class="text-sm font-extrabold truncate max-w-full">${escapeHtml(u.name)} ${isMe ? `<span class="text-indigo-500">(أنت)</span>` : ""}</p>
-              <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full mt-0.5">${escapeHtml(u.subject || "مذاكرة عامة")}</p>
-              <p class="font-mono tabular-nums text-lg font-black text-indigo-600 dark:text-indigo-400 mt-2" dir="ltr">${formatHMS(secs)}</p>
+            <div class="rounded-3xl p-4 border ${ringStyles[idx]} text-center flex flex-col items-center gap-2 transition-all">
+              <div class="text-2xl">${medals[idx]}</div>
+              ${renderAvatarHTML(m.name, m.photoURL, "w-12 h-12 text-base")}
+              <div class="min-w-0 w-full">
+                <p class="text-sm font-extrabold truncate">${escapeHtml(m.name)} ${isMe ? '<span class="text-[10px] text-indigo-500">(أنت)</span>' : ""}</p>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">${escapeHtml(m.subject || "مذاكرة عامة")}</p>
+              </div>
+              <div class="font-mono tabular-nums text-base font-black text-indigo-600 dark:text-indigo-400" dir="ltr">${formatHMS(val)}</div>
+              ${m.liveStudying
+                ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>بيذاكر الآن</span>`
+                : `<span class="text-[10px] font-bold text-slate-400">غير نشط</span>`
+              }
             </div>
           `;
         }).join("");
@@ -1977,30 +2381,36 @@
 
       // Render Full Ranked List
       const listEl = document.getElementById("leaderboard-list");
-      listEl.innerHTML = filtered.map((u, idx) => {
+      if (!filtered.length) {
+        listEl.innerHTML = "";
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((m, idx) => {
         const rank = idx + 1;
-        const isMe = u.uid === userProfile.uid;
-        const secs = getMetricValueByFilter(u);
-        const lv = getLevelInfo(u.liveXP).cur;
+        const val = getMetricValueByFilter(m);
+        const isMe = m.uid === userProfile.uid;
+        const lvl = getLevelInfo(m.liveXP);
         return `
-          <div class="p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${isMe ? "bg-indigo-500/10 border-indigo-500/40" : "bg-slate-50 dark:bg-navy-800/50 border-slate-200/70 dark:border-slate-800"}">
+          <div class="flex items-center justify-between gap-3 p-3.5 rounded-2xl border transition-all ${isMe ? "bg-indigo-500/10 border-indigo-500/40" : "bg-slate-50 dark:bg-navy-800/60 border-slate-200/70 dark:border-slate-700/60"}">
             <div class="flex items-center gap-3 min-w-0">
-              <span class="w-7 text-center font-mono text-xs font-extrabold ${rank <= 3 ? "text-amber-500" : "text-slate-400"}">#${rank}</span>
-              ${renderAvatarHTML(u, "w-9 h-9 text-xs")}
+              <span class="w-7 text-center font-mono text-sm font-black ${rank <= 3 ? "text-amber-500" : "text-slate-400"}">#${rank}</span>
+              ${renderAvatarHTML(m.name, m.photoURL, "w-9 h-9 text-xs")}
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <p class="text-xs sm:text-sm font-extrabold truncate">${escapeHtml(u.name)}</p>
-                  ${isMe ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-600 text-white">أنت</span>` : ""}
-                  <span class="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">Lv.${lv.level}</span>
+                  <p class="text-xs sm:text-sm font-extrabold truncate">${escapeHtml(m.name)}</p>
+                  ${isMe ? '<span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-600 text-white">أنت</span>' : ""}
+                  <span class="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">Lv.${lvl.level}</span>
                 </div>
-                <div class="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  <span class="truncate">${escapeHtml(u.subject || "مذاكرة عامة")}</span>
-                  ${u.liveStudying ? `<span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold shrink-0"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>بيذاكر الآن</span>` : ""}
+                <div class="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span class="truncate max-w-[140px] sm:max-w-[220px]">${escapeHtml(m.subject || "مذاكرة عامة")}</span>
+                  ${m.liveStudying ? '<span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>لايف</span>' : ""}
                 </div>
               </div>
             </div>
             <div class="text-left shrink-0">
-              <p class="font-mono tabular-nums text-sm sm:text-base font-extrabold ${u.liveStudying ? "text-emerald-600 dark:text-emerald-400" : "text-slate-700 dark:text-slate-200"}" dir="ltr">${formatHMS(secs)}</p>
+              <p class="font-mono tabular-nums text-sm sm:text-base font-extrabold text-indigo-600 dark:text-indigo-400" dir="ltr">${formatHMS(val)}</p>
+              <p class="font-mono text-[10px] font-bold text-slate-400">${m.liveXP} XP</p>
             </div>
           </div>
         `;
@@ -2008,41 +2418,35 @@
     }
 
     // =========================================================================
-    // 9. STUDY ROOMS & LIVE CHAT
+    // 9. LIVE STUDY ROOMS ENGINE
     // =========================================================================
-    function getAllRooms() {
-      const merged = [...DEFAULT_ROOMS];
-      customRooms.forEach((cr) => {
-        if (!merged.some((r) => r.id === cr.id || r.code === cr.code)) merged.push(cr);
-      });
-      return merged;
-    }
-
     function renderRoomsLobby() {
       const rooms = getAllRooms();
-      document.getElementById("nav-rooms-count").textContent = rooms.length;
       const grid = document.getElementById("rooms-grid");
+      const navCount = document.getElementById("nav-rooms-count");
+      if (navCount) navCount.textContent = rooms.length;
+
       const allMetrics = Array.from(allUsersMap.values()).map(computeLiveUserMetrics);
 
       grid.innerHTML = rooms.map((r) => {
         const members = allMetrics.filter((m) => m.roomId === r.id);
         const studyingCount = members.filter((m) => m.liveStudying).length;
         return `
-          <div class="p-5 rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-4 hover:border-indigo-500/50 transition-all">
+          <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm flex flex-col justify-between gap-4 hover:border-indigo-500/50 transition-all">
             <div>
               <div class="flex items-center justify-between mb-3">
                 <span class="w-11 h-11 rounded-2xl bg-indigo-500/10 flex items-center justify-center text-2xl">${escapeHtml(r.emoji || "📚")}</span>
-                <span class="font-mono text-[11px] font-extrabold px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500">${escapeHtml(r.code)}</span>
+                <span class="px-2.5 py-1 rounded-xl text-[10px] font-mono font-extrabold bg-slate-100 dark:bg-slate-800 text-slate-500">${escapeHtml(r.code)}</span>
               </div>
-              <h3 class="text-sm sm:text-base font-extrabold">${escapeHtml(r.name)}</h3>
+              <h3 class="text-sm sm:text-base font-extrabold leading-snug">${escapeHtml(r.name)}</h3>
               <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">${escapeHtml(r.subject || "مذاكرة")}</p>
             </div>
-            <div class="space-y-3">
-              <div class="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-                <span>👥 ${members.length} عضو</span>
-                <span class="text-emerald-600 dark:text-emerald-400">● ${studyingCount} بيذاكروا</span>
+
+            <div class="pt-3 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div class="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                <span class="text-emerald-600 dark:text-emerald-400 font-mono">${studyingCount}</span> لايف / <span class="font-mono">${members.length}</span> عضو
               </div>
-              <button data-join-room="${escapeHtml(r.id)}" class="join-room-btn w-full py-2.5 rounded-2xl text-xs font-extrabold text-white bg-indigo-600 hover:bg-indigo-500 transition-all">دخول الغرفة</button>
+              <button data-join-room="${escapeHtml(r.id)}" class="join-room-btn px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-500 text-white transition-all">دخول</button>
             </div>
           </div>
         `;
@@ -2053,9 +2457,12 @@
       });
     }
 
-    async function joinRoom(roomId) {
+    async function joinRoom(roomId, silent = false) {
       const room = getAllRooms().find((r) => r.id === roomId);
-      if (!room) return showToast("لم يتم العثور على الغرفة!", "error");
+      if (!room) {
+        if (!silent) showToast("لم يتم العثور على الغرفة!", "error");
+        return;
+      }
 
       activeRoomId = room.id;
       userProfile.joinedRoom = true;
@@ -2090,13 +2497,16 @@
 
       renderInsideRoomMembers();
       checkGamification(true);
-      showToast(`انضممت إلى "${room.name}" 🏠`, "success");
+      if (!silent) showToast(`انضممت إلى "${room.name}" 🏠`, "success");
     }
 
     async function leaveCurrentRoom(silent = false) {
-      if (unsubRoomChat) { unsubRoomChat(); unsubRoomChat = null; }
+      if (!activeRoomId) return;
       activeRoomId = null;
+      if (unsubRoomChat) { unsubRoomChat(); unsubRoomChat = null; }
+      roomChatMessages = [];
       await patchUserDoc({ roomId: null });
+
       document.getElementById("room-inside-section").classList.add("hidden");
       document.getElementById("rooms-lobby-section").classList.remove("hidden");
       renderRoomsLobby();
@@ -2104,29 +2514,34 @@
     }
 
     function renderInsideRoomMembers() {
-      if (!activeRoomId) return;
+      if (!activeRoomId || !userProfile) return;
       const members = Array.from(allUsersMap.values())
         .map(computeLiveUserMetrics)
         .filter((m) => m.roomId === activeRoomId)
-        .sort((a, b) => b.liveToday - a.liveToday);
+        .sort((a, b) => (b.liveStudying ? 1 : 0) - (a.liveStudying ? 1 : 0) || b.liveToday - a.liveToday);
 
       document.getElementById("inside-room-member-count").textContent = members.length;
       const grid = document.getElementById("room-members-grid");
 
+      if (!members.length) {
+        grid.innerHTML = `<div class="sm:col-span-2 text-center py-8 text-xs text-slate-400">أنت أول الحاضرين في الغرفة! شارك الكود مع أصحابك 🚀</div>`;
+        return;
+      }
+
       grid.innerHTML = members.map((m) => {
         const isMe = m.uid === userProfile.uid;
         return `
-          <div class="p-4 rounded-2xl bg-white dark:bg-navy-900 border ${m.liveStudying ? "border-emerald-500/40" : "border-slate-200/80 dark:border-slate-800"} flex items-center justify-between gap-3">
+          <div class="rounded-2xl p-4 border ${m.liveStudying ? "bg-emerald-500/5 border-emerald-500/35" : "bg-white dark:bg-navy-900 border-slate-200/80 dark:border-slate-800"} flex items-center justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
-              ${renderAvatarHTML(m, "w-10 h-10 text-sm")}
+              ${renderAvatarHTML(m.name, m.photoURL, "w-10 h-10 text-sm")}
               <div class="min-w-0">
-                <p class="text-xs sm:text-sm font-extrabold truncate">${escapeHtml(m.name)} ${isMe ? `<span class="text-indigo-500">(أنت)</span>` : ""}</p>
-                <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">${escapeHtml(m.subject || "مذاكرة عامة")}</p>
+                <p class="text-sm font-extrabold truncate">${escapeHtml(m.name)} ${isMe ? '<span class="text-[10px] text-indigo-500">(أنت)</span>' : ""}</p>
+                <p class="text-xs text-slate-500 dark:text-slate-400 truncate">${escapeHtml(m.subject || "مذاكرة عامة")}</p>
               </div>
             </div>
             <div class="text-left shrink-0">
-              <p class="font-mono tabular-nums text-sm font-extrabold ${m.liveStudying ? "text-emerald-600 dark:text-emerald-400" : "text-slate-500"}" dir="ltr">${formatHMS(m.liveToday)}</p>
-              <p class="text-[10px] font-bold ${m.liveStudying ? "text-emerald-500" : "text-slate-400"}">${m.liveStudying ? "● بيذاكر لايف" : "متوقف"}</p>
+              <p class="font-mono tabular-nums text-sm font-extrabold text-indigo-600 dark:text-indigo-400" dir="ltr">${formatHMS(m.liveToday)}</p>
+              <span class="text-[10px] font-bold ${m.liveStudying ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"}">${m.liveStudying ? "● بيذاكر لايف" : "متوقف"}</span>
             </div>
           </div>
         `;
@@ -2135,28 +2550,28 @@
 
     function renderRoomChat() {
       const box = document.getElementById("room-chat-messages");
+      if (!box) return;
       if (!roomChatMessages.length) {
-        box.innerHTML = `<div class="text-center py-8 text-slate-400">ابدأ بتشجيع أصحابك في الغرفة 💬</div>`;
+        box.innerHTML = `<div class="text-center py-6 text-slate-400">ابدأ الدردشة برسالة تشجيعية لأصحابك 💬</div>`;
         return;
       }
       box.innerHTML = roomChatMessages.map((msg) => {
         if (msg.isSystem) {
-          return `<div class="text-center py-1.5 px-3 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-bold text-[11px]">${escapeHtml(msg.text)}</div>`;
+          return `<div class="text-center py-1 px-2 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-bold">${escapeHtml(msg.text)}</div>`;
         }
         return `
-          <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-navy-800 border border-slate-200/60 dark:border-slate-700/60">
-            <span class="font-extrabold text-indigo-600 dark:text-indigo-400">${escapeHtml(msg.sender)}:</span>
-            <span class="text-slate-700 dark:text-slate-200 mr-1">${escapeHtml(msg.text)}</span>
+          <div class="p-2.5 rounded-2xl bg-slate-50 dark:bg-navy-800/80 border border-slate-200/60 dark:border-slate-700/60">
+            <span class="font-extrabold text-indigo-600 dark:text-indigo-400">${escapeHtml(msg.sender || "طالب")}: </span>
+            <span class="text-slate-700 dark:text-slate-200">${escapeHtml(msg.text)}</span>
           </div>
         `;
       }).join("");
       box.scrollTop = box.scrollHeight;
     }
 
-    async function sendRoomMessage(text, isCheer = false) {
-      if (!activeRoomId || !text.trim()) return;
-      const clean = text.trim();
-      if (isCheer) spawnCheerBubble(userProfile.name, clean);
+    async function sendRoomMessage(text) {
+      const clean = (text || "").trim();
+      if (!clean || !activeRoomId || !userProfile) return;
 
       if (isCloudMode && fbDb) {
         try {
@@ -2176,275 +2591,257 @@
       }
     }
 
-    // =========================================================================
-    // 10. CHALLENGES, BADGES & XP
-    // =========================================================================
-    function getLevelInfo(xp) {
-      const safeXP = Math.max(0, Number(xp) || 0);
-      let cur = LEVELS[0];
-      let next = LEVELS[1];
-      for (let i = 0; i < LEVELS.length; i++) {
-        if (safeXP >= LEVELS[i].minXP) {
-          cur = LEVELS[i];
-          next = LEVELS[i + 1] || null;
-        }
-      }
-      const pct = next ? Math.min(100, Math.round(((safeXP - cur.minXP) / (next.minXP - cur.minXP)) * 100)) : 100;
-      return { cur, next, pct, safeXP };
+    function spawnCheerBubble(text) {
+      const overlay = document.getElementById("cheer-overlay");
+      if (!overlay) return;
+      const bubble = document.createElement("div");
+      bubble.className = "cheer-bubble px-4 py-2 rounded-2xl bg-indigo-600 text-white text-xs sm:text-sm font-extrabold shadow-xl";
+      bubble.textContent = text;
+      overlay.appendChild(bubble);
+      setTimeout(() => bubble.remove(), 3500);
     }
 
-    function getChallengeClaimKey(ch) {
-      if (ch.period === "daily") return getTodayKey();
-      if (ch.period === "weekly") return getWeekKey();
-      return true;
+    async function createCustomRoom(name, subject) {
+      const code = `ZKR${Math.floor(100 + Math.random() * 900)}`;
+      const emojis = ["🚀", "🔥", "📘", "🧠", "⚡", "🎯"];
+      const emoji = emojis[Math.floor(Math.random() * emojis.length)];
+      const newRoom = {
+        id: `room_${Date.now()}`,
+        name: name.trim(),
+        subject: subject.trim(),
+        emoji,
+        code,
+        createdBy: userProfile?.uid || "demo"
+      };
+
+      if (isCloudMode && fbDb) {
+        try {
+          await setDoc(doc(fbDb, "rooms", newRoom.id), { ...newRoom, createdAt: serverTimestamp() });
+        } catch (_) {
+          customRooms.push(newRoom);
+        }
+      } else {
+        customRooms.push(newRoom);
+        saveLocalState();
+      }
+
+      closeModal("create-room-modal");
+      renderRoomsLobby();
+      await joinRoom(newRoom.id);
+    }
+
+    // =========================================================================
+    // 10. GAMIFICATION: CHALLENGES & BADGES ENGINE
+    // =========================================================================
+    function getChallengeClaimPeriodKey(ch) {
+      return ch.type === "weekly" ? getWeekKey() : getTodayKey();
     }
 
     function isChallengeClaimed(ch) {
-      const val = userProfile.claimedChallenges?.[ch.id];
-      if (!val) return false;
-      if (ch.period === "once") return Boolean(val);
-      return val === getChallengeClaimKey(ch);
+      if (!userProfile?.claimedChallenges) return false;
+      return userProfile.claimedChallenges[ch.id] === getChallengeClaimPeriodKey(ch);
     }
 
-    function getGamificationCtx() {
-      const u = getUnsyncedStudySecs();
-      const todayKey = getTodayKey();
-      return {
-        todaySecs: userProfile.todaySeconds + u,
-        weekSecs: userProfile.weekSeconds + u,
-        totalSecs: userProfile.totalSeconds + u,
-        sessionCount: userSessions.length,
-        pomoCount: userProfile.pomoDate === todayKey ? (Number(userProfile.pomoCount) || 0) : 0,
-        joinedRoom: Boolean(userProfile.joinedRoom) || Boolean(activeRoomId),
-        studiedAtNight: Boolean(userProfile.studiedAtNight),
-        xp: getLiveXP()
-      };
-    }
+    function checkGamification(notifyNewBadges = false) {
+      if (!userProfile) return;
+      const metrics = computeLiveUserMetrics(userProfile);
 
-    function updateXPBarUI() {
-      const { cur, next, pct, safeXP } = getLevelInfo(getLiveXP());
-      document.getElementById("header-level-badge").textContent = `Lv.${cur.level}`;
-      document.getElementById("header-level-title").textContent = cur.title;
-      document.getElementById("header-xp-text").textContent = `${safeXP} XP`;
-      document.getElementById("header-xp-bar").style.width = `${pct}%`;
+      // Unlock badges automatically
+      const unlockedSet = new Set(Array.isArray(userProfile.unlockedBadges) ? userProfile.unlockedBadges : []);
+      let newlyUnlocked = false;
 
-      document.getElementById("challenges-level-num").textContent = cur.level;
-      document.getElementById("challenges-level-title").textContent = cur.title;
-      document.getElementById("challenges-total-xp").textContent = `${safeXP} XP`;
-      document.getElementById("challenges-xp-bar").style.width = `${pct}%`;
-      document.getElementById("challenges-xp-progress-label").textContent = next ? `${safeXP} / ${next.minXP} XP` : "الحد الأقصى 👑";
-
-      if (previousLevel !== null && cur.level > previousLevel) {
-        playChime();
-        launchConfetti();
-        showToast(`🚀 مبروك! ارتقيت للمستوى Lv.${cur.level} (${cur.title})!`, "amber");
-      }
-      previousLevel = cur.level;
-    }
-
-    function checkGamification(forceRender = false) {
-      const ctx = getGamificationCtx();
-      let unlockedNew = false;
-
-      BADGES_DEF.forEach((b) => {
-        if (!userProfile.unlockedBadges.includes(b.id) && b.check(ctx)) {
-          userProfile.unlockedBadges.push(b.id);
-          unlockedNew = true;
-          showToast(`🏅 وسام جديد: ${b.icon} ${b.title}!`, "amber");
-          launchConfetti();
+      BADGES.forEach((b) => {
+        if (!unlockedSet.has(b.id) && b.check(metrics)) {
+          unlockedSet.add(b.id);
+          newlyUnlocked = true;
+          if (notifyNewBadges) {
+            launchConfetti();
+            showToast(`🏅 وسام جديد مفتوح: ${b.name}!`, "amber");
+          }
         }
       });
-      if (unlockedNew) patchUserDoc({ unlockedBadges: userProfile.unlockedBadges });
 
-      let claimable = false;
-      const sigParts = [];
-      CHALLENGES_DEF.forEach((c) => {
-        const p = c.getProg(ctx);
-        const claimed = isChallengeClaimed(c);
-        if (p.cur >= p.tgt && !claimed) claimable = true;
-        sigParts.push(`${c.id}:${Math.min(p.cur, p.tgt)}:${claimed ? 1 : 0}`);
-      });
-      sigParts.push(`badges:${userProfile.unlockedBadges.join(",")}`);
-      const sig = sigParts.join("|");
+      if (newlyUnlocked) {
+        userProfile.unlockedBadges = Array.from(unlockedSet);
+        patchUserDoc({ unlockedBadges: userProfile.unlockedBadges });
+      }
 
-      document.getElementById("nav-claimable-dot").classList.toggle("hidden", !claimable);
-      updateXPBarUI();
+      // Check claimable challenges indicator dot
+      const hasClaimable = CHALLENGES.some((ch) => !isChallengeClaimed(ch) && ch.getProgress(metrics) >= ch.target);
+      const dot = document.getElementById("nav-claimable-dot");
+      if (dot) dot.classList.toggle("hidden", !hasClaimable);
 
-      if (forceRender || unlockedNew || sig !== lastChallengesRenderSig) {
-        lastChallengesRenderSig = sig;
-        renderGamificationUI(ctx);
+      const viewEl = document.getElementById("view-challenges");
+      if (viewEl && !viewEl.classList.contains("hidden")) {
+        renderChallengesAndBadges();
       }
     }
 
-    async function claimChallenge(id) {
-      const ch = CHALLENGES_DEF.find((c) => c.id === id);
-      if (!ch || isChallengeClaimed(ch)) return;
-      const prog = ch.getProg(getGamificationCtx());
-      if (prog.cur < prog.tgt) return showToast("لم يكتمل هذا التحدي بعد!", "info");
+    async function claimChallenge(challengeId) {
+      const ch = CHALLENGES.find((c) => c.id === challengeId);
+      if (!ch || !userProfile || isChallengeClaimed(ch)) return;
+      const metrics = computeLiveUserMetrics(userProfile);
+      if (ch.getProgress(metrics) < ch.target) return;
 
-      userProfile.claimedChallenges[id] = getChallengeClaimKey(ch);
-      userProfile.xp = (Number(userProfile.xp) || 0) + ch.xp;
-      await patchUserDoc({ claimedChallenges: userProfile.claimedChallenges, xp: userProfile.xp });
+      if (!userProfile.claimedChallenges || typeof userProfile.claimedChallenges !== "object") {
+        userProfile.claimedChallenges = {};
+      }
+      userProfile.claimedChallenges[ch.id] = getChallengeClaimPeriodKey(ch);
+      userProfile.xp = (Number(userProfile.xp) || 0) + ch.rewardXP;
+
+      await patchUserDoc({
+        xp: userProfile.xp,
+        claimedChallenges: userProfile.claimedChallenges
+      });
+
       playChime();
       launchConfetti();
-      showToast(`🎉 استلمت +${ch.xp} XP من "${ch.title}"!`, "success");
+      showToast(`🎉 استلمت مكافأة "${ch.title}" (+${ch.rewardXP} XP)!`, "amber");
+      updateStatsUI();
       checkGamification(true);
+      renderChallengesAndBadges();
     }
 
-    function renderGamificationUI(ctx = getGamificationCtx()) {
-      updateXPBarUI();
+    function renderChallengesAndBadges() {
+      if (!userProfile) return;
+      const metrics = computeLiveUserMetrics(userProfile);
+      const liveXP = metrics.liveXP;
+      const lvl = getLevelInfo(liveXP);
 
-      const chEl = document.getElementById("challenges-list");
-      chEl.innerHTML = CHALLENGES_DEF.map((c) => {
-        const p = c.getProg(ctx);
-        const pctVal = Math.min(100, Math.round((p.cur / Math.max(1, p.tgt)) * 100));
-        const done = p.cur >= p.tgt;
-        const claimed = isChallengeClaimed(c);
+      document.getElementById("challenges-level-num").textContent = lvl.level;
+      document.getElementById("challenges-level-title").textContent = lvl.title;
+      document.getElementById("challenges-total-xp").textContent = `${liveXP} XP`;
+      document.getElementById("challenges-xp-progress-label").textContent = `${lvl.xpInLevel} / ${lvl.xpNeeded} XP للمستوى التالي`;
+      document.getElementById("challenges-xp-bar").style.width = `${lvl.progressPct}%`;
+
+      // Render Challenges
+      const chList = document.getElementById("challenges-list");
+      chList.innerHTML = CHALLENGES.map((ch) => {
+        const prog = ch.getProgress(metrics);
+        const pct = Math.min(100, Math.round((prog / Math.max(1, ch.target)) * 100));
+        const completed = prog >= ch.target;
+        const claimed = isChallengeClaimed(ch);
         return `
-          <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 flex flex-col justify-between gap-3">
-            <div class="flex items-start justify-between gap-2">
-              <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-xl bg-indigo-500/10 flex items-center justify-center text-xl">${c.icon}</div>
-                <div>
-                  <h4 class="text-sm font-extrabold">${c.title}</h4>
-                  <p class="text-xs text-slate-500 dark:text-slate-400">${c.desc}</p>
-                </div>
+          <div class="rounded-2xl p-4 border ${claimed ? "bg-emerald-500/5 border-emerald-500/30" : "bg-slate-50 dark:bg-navy-800/70 border-slate-200/70 dark:border-slate-700/60"} flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <span class="px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${ch.type === "weekly" ? "bg-violet-500/15 text-violet-600 dark:text-violet-400" : "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400"}">${ch.type === "weekly" ? "تحدي أسبوعي" : "تحدي يومي"}</span>
+                <span class="font-mono text-xs font-extrabold text-amber-500">+${ch.rewardXP} XP</span>
               </div>
-              <span class="font-mono text-xs font-extrabold px-2 py-1 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">+${c.xp} XP</span>
+              <h4 class="text-sm font-extrabold">${escapeHtml(ch.title)}</h4>
+              <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">${escapeHtml(ch.desc)}</p>
             </div>
             <div>
-              <div class="flex justify-between text-[11px] font-bold mb-1 text-slate-500"><span>${Math.min(p.cur, p.tgt)} / ${p.tgt} ${p.unit}</span><span>${pctVal}%</span></div>
-              <div class="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div class="h-full rounded-full ${done ? "bg-emerald-500" : "bg-indigo-500"}" style="width:${pctVal}%"></div></div>
+              <div class="flex items-center justify-between text-[11px] font-bold mb-1">
+                <span>${ch.formatVal(prog)}</span>
+                <span class="font-mono">${pct}%</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden mb-3">
+                <div class="h-full rounded-full ${completed ? "bg-emerald-500" : "bg-indigo-500"} transition-all" style="width: ${pct}%"></div>
+              </div>
+              ${claimed
+                ? `<button disabled class="w-full py-2 rounded-xl text-xs font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">تم الاستلام ✓</button>`
+                : completed
+                  ? `<button data-claim-ch="${ch.id}" class="claim-ch-btn w-full py-2 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md transition-all">استلام المكافأة 🎁</button>`
+                  : `<button disabled class="w-full py-2 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-not-allowed">قيد التنفيذ...</button>`
+              }
             </div>
-            ${claimed
-              ? `<div class="text-center py-2 rounded-xl text-xs font-extrabold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">✓ تم الاستلام</div>`
-              : done
-                ? `<button data-claim="${c.id}" class="claim-btn w-full py-2 rounded-xl text-xs font-extrabold text-slate-950 bg-gradient-to-r from-amber-400 to-yellow-300 hover:brightness-105 active:scale-[0.98] transition-all">🎁 استلام +${c.xp} XP</button>`
-                : `<div class="text-center py-1.5 text-[11px] font-bold text-slate-400">قيد التقدم...</div>`}
           </div>
         `;
       }).join("");
-      chEl.querySelectorAll(".claim-btn").forEach((b) => b.addEventListener("click", () => claimChallenge(b.dataset.claim)));
 
-      document.getElementById("badges-unlocked-count").textContent = `${userProfile.unlockedBadges.length} / ${BADGES_DEF.length}`;
-      document.getElementById("badges-grid").innerHTML = BADGES_DEF.map((b) => {
-        const ok = userProfile.unlockedBadges.includes(b.id);
-        return `
-          <div class="p-4 rounded-2xl border text-center ${ok ? "bg-indigo-500/10 border-indigo-500/40" : "bg-slate-50 dark:bg-slate-800/30 border-slate-200/60 dark:border-slate-800 opacity-55 grayscale"}">
-            <div class="text-3xl mb-2">${b.icon}</div>
-            <h4 class="text-xs sm:text-sm font-extrabold">${b.title}</h4>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">${b.desc}</p>
-          </div>
-        `;
-      }).join("");
-    }
-
-    // =========================================================================
-    // 11. NAVIGATION, PROFILE UI, MODALS & MAIN LOOP
-    // =========================================================================
-    function switchTab(tabName) {
-      currentTab = tabName;
-      document.querySelectorAll(".app-view").forEach((v) => v.classList.add("hidden"));
-      const target = document.getElementById(`view-${tabName}`);
-      if (target) target.classList.remove("hidden");
-
-      document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
-        const active = btn.dataset.tab === tabName;
-        btn.className = active
-          ? "nav-tab-btn shrink-0 relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all bg-indigo-600 text-white shadow-md shadow-indigo-500/20"
-          : "nav-tab-btn shrink-0 relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800";
+      chList.querySelectorAll(".claim-ch-btn").forEach((btn) => {
+        btn.addEventListener("click", () => claimChallenge(btn.dataset.claimCh));
       });
 
-      if (tabName === "leaderboard") renderLeaderboard();
-      if (tabName === "rooms") {
-        if (activeRoomId) renderInsideRoomMembers();
-        else renderRoomsLobby();
-      }
-      if (tabName === "challenges") checkGamification(true);
+      // Render Badges
+      const unlockedSet = new Set(Array.isArray(userProfile.unlockedBadges) ? userProfile.unlockedBadges : []);
+      document.getElementById("badges-unlocked-count").textContent = `${unlockedSet.size} / ${BADGES.length}`;
+      const badgesGrid = document.getElementById("badges-grid");
+      badgesGrid.innerHTML = BADGES.map((b) => {
+        const isUnlocked = unlockedSet.has(b.id);
+        return `
+          <div class="rounded-2xl p-4 border text-center transition-all ${isUnlocked ? "bg-indigo-500/10 border-indigo-500/35" : "bg-slate-50 dark:bg-navy-800/50 border-slate-200/60 dark:border-slate-800 opacity-55 grayscale"}">
+            <div class="text-3xl mb-2">${b.icon}</div>
+            <h4 class="text-xs sm:text-sm font-extrabold">${escapeHtml(b.name)}</h4>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">${escapeHtml(b.desc)}</p>
+          </div>
+        `;
+      }).join("");
     }
 
-    function renderProfileUI() {
-      document.getElementById("header-user-name").textContent = userProfile.name;
-      document.getElementById("header-user-avatar-wrap").innerHTML = renderAvatarHTML(userProfile, "w-7 h-7 text-xs");
-      document.getElementById("modal-avatar-wrap").innerHTML = renderAvatarHTML(userProfile, "w-12 h-12 text-base");
-      document.getElementById("modal-display-name").textContent = userProfile.name;
-      document.getElementById("modal-email").textContent = userProfile.email || "وضع تجريبي محلي";
-      document.getElementById("profile-name-input").value = userProfile.name;
-      document.getElementById("profile-goal-input").value = userProfile.dailyGoalMinutes || 120;
-      document.getElementById("subject-input").value = userProfile.subject || "مذاكرة عامة";
-    }
-
-    function openModal(id) {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.classList.remove("hidden");
-      el.classList.add("flex");
-    }
-
-    function closeModal(id) {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.classList.add("hidden");
-      el.classList.remove("flex");
-    }
-
+    // =========================================================================
+    // 11. MAIN 1-SECOND LIVE TICK LOOP & EVENT BINDINGS
+    // =========================================================================
     function startMainLoop() {
-      previousLevel = getLevelInfo(userProfile.xp).cur.level;
+      if (mainTickInterval) clearInterval(mainTickInterval);
+
       renderProfileUI();
-      renderRoomsLobby();
       renderSessionsList();
-      checkGamification(true);
+      updateTimerButtonsUI();
       updateTimerDisplayUI();
       updateStatsUI();
       renderLeaderboard();
+      renderRoomsLobby();
+      checkGamification(false);
 
-      if (uiInterval) clearInterval(uiInterval);
-      uiInterval = setInterval(() => {
+      mainTickInterval = setInterval(() => {
+        if (!userProfile) return;
         updateTimerDisplayUI();
         updateStatsUI();
-        checkGamification(false);
         renderLeaderboard();
         if (activeRoomId) renderInsideRoomMembers();
       }, 1000);
     }
 
-    // =========================================================================
-    // 12. EVENT LISTENERS & INITIALIZATION
-    // =========================================================================
+    function initTheme() {
+      const savedTheme = (() => {
+        try { return localStorage.getItem(THEME_KEY); } catch (_) { return null; }
+      })();
+      if (savedTheme === "light") {
+        document.documentElement.classList.remove("dark");
+      } else {
+        document.documentElement.classList.add("dark");
+      }
+    }
+
     function bindEvents() {
-      // Theme preference
-      const savedTheme = localStorage.getItem("zaker_theme");
-      if (savedTheme === "light") document.documentElement.classList.remove("dark");
+      initTheme();
+
+      // Theme toggle
       document.getElementById("theme-toggle-btn").addEventListener("click", () => {
         const isDark = document.documentElement.classList.toggle("dark");
-        localStorage.setItem("zaker_theme", isDark ? "dark" : "light");
+        try { localStorage.setItem(THEME_KEY, isDark ? "dark" : "light"); } catch (_) {}
       });
+
+      // Navigation tabs
+      document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      });
+      document.getElementById("brand-logo-btn").addEventListener("click", () => switchTab("timer"));
+      document.getElementById("header-xp-btn").addEventListener("click", () => switchTab("challenges"));
 
       // Auth buttons
       document.getElementById("google-signin-btn").addEventListener("click", handleGoogleSignIn);
-      document.getElementById("demo-mode-btn").addEventListener("click", startDemoSession);
+      document.getElementById("demo-mode-btn").addEventListener("click", () => startDemoSession(false));
       document.getElementById("close-setup-guide-btn").addEventListener("click", () => closeModal("setup-guide-modal"));
       document.getElementById("guide-close-btn").addEventListener("click", () => closeModal("setup-guide-modal"));
       document.getElementById("guide-start-demo-btn").addEventListener("click", () => {
         closeModal("setup-guide-modal");
-        startDemoSession();
+        startDemoSession(false);
       });
 
-      // Navigation tabs
-      document.getElementById("brand-logo-btn").addEventListener("click", () => switchTab("timer"));
-      document.getElementById("header-xp-btn").addEventListener("click", () => switchTab("challenges"));
-      document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
-        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      // Sync badge click -> jump to leaderboard diagnostic banner if there's a cloud error
+      document.getElementById("sync-status-badge").addEventListener("click", () => {
+        if (isCloudMode && cloudSyncError) switchTab("leaderboard");
       });
 
-      // Timer controls
+      // Timer mode & controls
       document.getElementById("mode-open-btn").addEventListener("click", () => setTimerMode("open"));
       document.getElementById("mode-pomodoro-btn").addEventListener("click", () => setTimerMode("pomodoro"));
-      document.getElementById("start-pause-btn").addEventListener("click", () => isRunning ? pauseTimer() : startTimer());
-      document.getElementById("room-mini-start-pause-btn").addEventListener("click", () => isRunning ? pauseTimer() : startTimer());
+      document.getElementById("start-pause-btn").addEventListener("click", () => (isRunning ? pauseTimer() : startTimer()));
       document.getElementById("finish-session-btn").addEventListener("click", finishSession);
 
-      // Pomodoro presets & custom duration
       document.querySelectorAll(".pomo-preset-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           if (isRunning) pauseTimer(true);
@@ -2452,11 +2849,13 @@
           pomoBreakMins = Number(btn.dataset.break) || 5;
           pomoPhase = "work";
           pomoRemainingSecs = pomoWorkMins * 60;
+
           document.querySelectorAll(".pomo-preset-btn").forEach((b) => {
             b.className = b === btn
               ? "pomo-preset-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white shadow-sm"
               : "pomo-preset-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700";
           });
+          saveLocalState();
           updatePomodoroPhaseUI();
           updateTimerDisplayUI();
         });
@@ -2464,47 +2863,65 @@
 
       document.getElementById("apply-custom-pomo-btn").addEventListener("click", () => {
         const val = parseInt(document.getElementById("custom-pomo-work").value, 10);
-        if (!val || val < 1 || val > 180) return showToast("أدخل عدد دقائق بين 1 و 180", "info");
+        if (!val || val < 1 || val > 180) {
+          showToast("اكتب مدة بين 1 و 180 دقيقة", "error");
+          return;
+        }
         if (isRunning) pauseTimer(true);
         pomoWorkMins = val;
         pomoBreakMins = Math.max(5, Math.round(val / 5));
         pomoPhase = "work";
         pomoRemainingSecs = pomoWorkMins * 60;
+        saveLocalState();
         updatePomodoroPhaseUI();
         updateTimerDisplayUI();
-        showToast(`تم ضبط البومودورو على ${pomoWorkMins} دقيقة 🎯`, "success");
+        showToast(`تم ضبط البومودورو على ${pomoWorkMins} / ${pomoBreakMins} دقيقة 🍅`, "success");
       });
 
       document.getElementById("pomo-skip-phase-btn").addEventListener("click", () => {
         if (isRunning) pauseTimer(true);
         pomoPhase = pomoPhase === "work" ? "break" : "work";
         pomoRemainingSecs = (pomoPhase === "work" ? pomoWorkMins : pomoBreakMins) * 60;
+        saveLocalState();
         updatePomodoroPhaseUI();
         updateTimerDisplayUI();
       });
 
-      // Subject chips & input
+      // Subject chips & live update
       document.querySelectorAll(".subject-chip").forEach((chip) => {
         chip.addEventListener("click", () => {
-          document.getElementById("subject-input").value = chip.textContent.trim();
-          patchUserDoc({ subject: chip.textContent.trim() });
+          const input = document.getElementById("subject-input");
+          input.value = chip.textContent.trim();
+          if (userProfile) patchUserDoc({ subject: input.value });
         });
       });
       document.getElementById("subject-input").addEventListener("change", (e) => {
         const val = e.target.value.trim() || "مذاكرة عامة";
-        patchUserDoc({ subject: val });
+        if (userProfile) patchUserDoc({ subject: val });
       });
 
-      // Ambient sound controls
+      // Focus Sounds
       document.querySelectorAll(".sound-mode-btn").forEach((btn) => {
-        btn.addEventListener("click", () => setAmbientSound(btn.dataset.sound));
+        btn.addEventListener("click", () => setSoundMode(btn.dataset.sound));
       });
-      document.getElementById("sound-volume-slider").addEventListener("input", (e) => {
-        soundVolume = Number(e.target.value) / 100;
-        if (soundGainNode) soundGainNode.gain.value = soundVolume * 0.35;
+      document.getElementById("sound-volume-slider").addEventListener("input", (e) => updateSoundVolume(e.target.value));
+
+      // Leaderboard controls & Firestore rules helper
+      document.getElementById("lb-refresh-btn").addEventListener("click", () => {
+        if (isCloudMode && !unsubUsers) attachCloudListeners();
+        refreshLeaderboardFromCloud(true);
+      });
+      document.getElementById("copy-firestore-rules-btn").addEventListener("click", () => {
+        if (copyTextFallback(FIRESTORE_RULES_SNIPPET)) {
+          showToast("تم نسخ قواعد Firestore بنجاح! الصقها في Firebase Console 📋", "success");
+        }
+      });
+      document.getElementById("retry-cloud-sync-btn").addEventListener("click", async () => {
+        await patchUserDoc({});
+        attachCloudListeners();
+        await refreshLeaderboardFromCloud(true);
       });
 
-      // Leaderboard filters
       document.querySelectorAll(".lb-filter-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           lbFilter = btn.dataset.filter;
@@ -2530,71 +2947,62 @@
       });
 
       document.getElementById("lb-search-input").addEventListener("input", (e) => {
-        lbSearch = e.target.value;
+        lbSearch = e.target.value || "";
         renderLeaderboard();
       });
 
-      // Study Rooms actions
+      // Rooms controls
       document.getElementById("open-create-room-btn").addEventListener("click", () => openModal("create-room-modal"));
       document.getElementById("close-create-room-modal-btn").addEventListener("click", () => closeModal("create-room-modal"));
-
       document.getElementById("create-room-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const name = document.getElementById("new-room-name").value.trim();
-        const subject = document.getElementById("new-room-subject").value.trim();
-        if (!name || !subject) return;
-
-        const code = Math.random().toString(36).substring(2, 8).toUpperCase();
-        const newRoom = { id: `room-${Date.now()}`, name, subject, emoji: "🔥", code };
-
-        if (isCloudMode && fbDb) {
-          try {
-            const ref = await addDoc(collection(fbDb, "rooms"), { name, subject, emoji: "🔥", code, createdBy: userProfile.uid, createdAt: serverTimestamp() });
-            newRoom.id = ref.id;
-          } catch (_) {}
-        }
-
-        customRooms.push(newRoom);
-        saveLocalState();
-        closeModal("create-room-modal");
-        document.getElementById("create-room-form").reset();
-        renderRoomsLobby();
-        joinRoom(newRoom.id);
+        const name = document.getElementById("new-room-name").value;
+        const subject = document.getElementById("new-room-subject").value;
+        if (!name.trim() || !subject.trim()) return;
+        await createCustomRoom(name, subject);
+        e.target.reset();
       });
 
       document.getElementById("quick-join-code-form").addEventListener("submit", (e) => {
         e.preventDefault();
-        const code = document.getElementById("quick-join-code-input").value.trim().toUpperCase();
+        const code = (document.getElementById("quick-join-code-input").value || "").trim().toUpperCase();
         if (!code) return;
         const found = getAllRooms().find((r) => (r.code || "").toUpperCase() === code);
-        if (!found) return showToast("لم يتم العثور على غرفة بهذا الكود!", "error");
-        document.getElementById("quick-join-code-input").value = "";
-        joinRoom(found.id);
+        if (found) {
+          joinRoom(found.id);
+          document.getElementById("quick-join-code-input").value = "";
+        } else {
+          showToast("كود الغرفة غير صحيح!", "error");
+        }
       });
 
       document.getElementById("copy-room-code-btn").addEventListener("click", () => {
         const code = document.getElementById("inside-room-code").textContent;
-        if (copyTextFallback(code)) showToast(`تم نسخ كود الغرفة: ${code} 📋`, "success");
+        if (copyTextFallback(code)) showToast(`تم نسخ الكود (${code}) 📋`, "success");
       });
-
-      document.getElementById("leave-room-btn").addEventListener("click", () => leaveCurrentRoom());
+      document.getElementById("leave-room-btn").addEventListener("click", () => leaveCurrentRoom(false));
+      document.getElementById("room-mini-start-pause-btn").addEventListener("click", () => (isRunning ? pauseTimer() : startTimer()));
 
       document.getElementById("silent-focus-toggle").addEventListener("change", (e) => {
-        silentFocusMode = e.target.checked;
-        document.getElementById("room-chat-panel").classList.toggle("hidden", silentFocusMode);
-        document.getElementById("room-members-col").className = silentFocusMode ? "lg:col-span-12" : "lg:col-span-8";
-        showToast(silentFocusMode ? "تم تفعيل وضع التركيز الصامت 🤫" : "تم إعادة إظهار الدردشة 💬", "info");
+        const silent = e.target.checked;
+        const chatPanel = document.getElementById("room-chat-panel");
+        const membersCol = document.getElementById("room-members-col");
+        chatPanel.classList.toggle("hidden", silent);
+        membersCol.className = silent ? "lg:col-span-12" : "lg:col-span-8";
       });
 
       document.querySelectorAll(".cheer-btn").forEach((btn) => {
-        btn.addEventListener("click", () => sendRoomMessage(btn.dataset.cheer, true));
+        btn.addEventListener("click", () => {
+          const msg = btn.dataset.cheer;
+          spawnCheerBubble(`${userProfile?.name || "أنت"}: ${msg}`);
+          sendRoomMessage(msg);
+        });
       });
 
       document.getElementById("room-chat-form").addEventListener("submit", (e) => {
         e.preventDefault();
         const input = document.getElementById("room-chat-input");
-        if (!input.value.trim()) return;
-        sendRoomMessage(input.value.trim(), false);
+        sendRoomMessage(input.value);
         input.value = "";
       });
 
@@ -2604,38 +3012,36 @@
         openModal("profile-modal");
       });
       document.getElementById("close-profile-modal-btn").addEventListener("click", () => closeModal("profile-modal"));
-
       document.getElementById("profile-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const name = document.getElementById("profile-name-input").value.trim() || "طالب مجتهد";
-        const goal = Math.min(960, Math.max(10, parseInt(document.getElementById("profile-goal-input").value, 10) || 120));
+        const name = document.getElementById("profile-name-input").value.trim();
+        const goal = Math.max(10, Math.min(960, parseInt(document.getElementById("profile-goal-input").value, 10) || 120));
+        if (!name) return;
         await patchUserDoc({ name, dailyGoalMinutes: goal });
         renderProfileUI();
         updateStatsUI();
         renderLeaderboard();
         closeModal("profile-modal");
-        showToast("تم حفظ بيانات ملفك الشخصي ✨", "success");
+        showToast("تم حفظ بياناتك بنجاح ✨", "success");
       });
-
       document.getElementById("modal-switch-google-btn").addEventListener("click", () => {
         closeModal("profile-modal");
         handleGoogleSignIn();
       });
       document.getElementById("signout-btn").addEventListener("click", handleSignOut);
 
-      // Save progress cleanly if user closes tab while studying
+      // Preserve active running timer cleanly across page refresh & tab switches
       window.addEventListener("beforeunload", () => {
-        if (isStudyingActive()) {
-          const unsynced = getUnsyncedStudySecs();
-          if (unsynced > 0) {
-            userProfile.todaySeconds += unsynced;
-            userProfile.weekSeconds += unsynced;
-            userProfile.totalSeconds += unsynced;
-            userProfile.xp = (Number(userProfile.xp) || 0) + calcStudyXPGain(userProfile.totalSeconds - unsynced, unsynced);
-            userProfile.isStudying = false;
-            userProfile.studyingSince = null;
-            saveLocalState();
-          }
+        saveLocalState();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") {
+          saveLocalState();
+        } else if (document.visibilityState === "visible") {
+          updateTimerDisplayUI();
+          updateStatsUI();
+          if (isStudyingActive()) sendHeartbeat();
         }
       });
     }
@@ -2643,8 +3049,13 @@
     async function initApp() {
       bindEvents();
 
+      const lastMode = (() => {
+        try { return localStorage.getItem(LAST_MODE_KEY); } catch (_) { return null; }
+      })();
+
       if (!isFirebaseConfigured) {
         document.getElementById("auth-config-warning").classList.remove("hidden");
+        if (lastMode === "demo") startDemoSession(true);
         return;
       }
 
@@ -2653,26 +3064,43 @@
         fbAuth = getAuth(fbApp);
         fbDb = getFirestore(fbApp);
 
-        // Handle redirect result if signInWithRedirect was triggered
         getRedirectResult(fbAuth).catch(() => {});
+
+        let initialAuthResolved = false;
 
         onAuthStateChanged(fbAuth, async (fbUser) => {
           if (fbUser) {
+            initialAuthResolved = true;
             detachCloudListeners();
             resetTransientState();
             isCloudMode = true;
+            cloudSyncError = null;
             currentUserUid = fbUser.uid;
-            await loadOrCreateCloudProfile(fbUser);
+            try { localStorage.setItem(LAST_MODE_KEY, "cloud"); } catch (_) {}
+
+            const restorableTimer = await loadOrCreateCloudProfile(fbUser);
             updateSyncBadgeUI();
             document.getElementById("auth-screen").classList.add("hidden");
             attachCloudListeners();
             startMainLoop();
-            showToast(`أهلاً بك يا ${userProfile.name}! ☁️`, "success");
+
+            const restored = await restoreTimerFromSnapshot(restorableTimer);
+            if (restored && isRunning) {
+              showToast(`أهلاً بك يا ${userProfile.name}! تم استكمال المؤقت الشغال تلقائياً ⏱️`, "success");
+            } else {
+              showToast(`أهلاً بك يا ${userProfile.name}! ☁️`, "success");
+            }
+          } else if (!initialAuthResolved) {
+            initialAuthResolved = true;
+            if (lastMode === "demo") {
+              startDemoSession(true);
+            }
           }
         });
       } catch (err) {
         console.warn("Firebase init error:", err);
         document.getElementById("auth-config-warning").classList.remove("hidden");
+        if (lastMode === "demo") startDemoSession(true);
       }
     }
 
