@@ -1,0 +1,2116 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ذاكر لايف | Zaker Live - مؤقت المذاكرة المباشر والمتصدرين</title>
+
+  <!-- Google Fonts: Cairo, Tajawal & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700;800&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Cairo', 'Tajawal', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            navy: {
+              950: '#060a14',
+              900: '#0b1121',
+              800: '#111a2e',
+              700: '#1d2942',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    body {
+      font-family: 'Cairo', 'Tajawal', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .glass-card {
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.35);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.55);
+    }
+
+    .studying-glow {
+      box-shadow: 0 0 42px -12px rgba(16, 185, 129, 0.45);
+    }
+
+    .progress-ring-circle {
+      transition: stroke-dashoffset 0.5s ease-out, stroke 0.3s ease;
+      transform: rotate(-90deg);
+      transform-origin: 50% 50%;
+    }
+
+    @keyframes floatUpFade {
+      0% { opacity: 0; transform: translateY(20px) scale(0.9); }
+      15% { opacity: 1; transform: translateY(0px) scale(1); }
+      85% { opacity: 1; transform: translateY(-45px) scale(1); }
+      100% { opacity: 0; transform: translateY(-75px) scale(0.95); }
+    }
+
+    .cheer-bubble {
+      animation: floatUpFade 3.4s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-navy-950 dark:text-slate-100 min-h-screen transition-colors duration-300 selection:bg-indigo-500/30 overflow-x-hidden">
+
+  <!-- Confetti Canvas -->
+  <canvas id="confetti-canvas" class="fixed inset-0 z-[70] pointer-events-none hidden"></canvas>
+
+  <!-- Floating Cheer Bubbles Overlay -->
+  <div id="cheer-overlay" class="fixed bottom-24 right-6 z-50 flex flex-col items-end gap-2 pointer-events-none"></div>
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="fixed bottom-5 left-5 z-[65] flex flex-col gap-2 pointer-events-none max-w-xs sm:max-w-sm"></div>
+
+  <!-- ===================================================================== -->
+  <!-- AUTH / WELCOME SCREEN (GOOGLE SIGN-IN + DEMO MODE)                    -->
+  <!-- ===================================================================== -->
+  <div id="auth-screen" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md">
+    <div class="w-full max-w-md rounded-3xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-2xl text-center">
+      <div class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-indigo-500 via-violet-500 to-emerald-500 flex items-center justify-center text-white shadow-xl shadow-indigo-500/30">
+        <svg class="w-9 h-9" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l4 2m6-2a10 10 0 11-20 0 10 10 0 0120 0z" />
+        </svg>
+      </div>
+
+      <h2 class="text-2xl font-extrabold tracking-tight flex items-center justify-center gap-2">
+        <span>ذاكر لايف</span>
+        <span class="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">LIVE</span>
+      </h2>
+      <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+        احسب وقت مذاكرتك لايف، نافس أصحابك في لوحة المتصدرين المباشرة، وادخل غرف مذاكرة جماعية!
+      </p>
+
+      <!-- Warning if Firebase config is missing -->
+      <div id="auth-config-warning" class="hidden mt-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-bold leading-relaxed text-right">
+        ⚠️ إعدادات Firebase غير مكتملة. يمكنك استخدام الوضع التجريبي الآن أو إضافة مفاتيح مشروعك.
+      </div>
+
+      <!-- Auth Error Message -->
+      <div id="auth-error-box" class="hidden mt-4 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-bold leading-relaxed text-right"></div>
+
+      <div class="mt-6 space-y-3">
+        <button id="google-signin-btn" class="w-full py-3.5 px-5 rounded-2xl font-extrabold text-sm bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 dark:border-slate-700 shadow-md flex items-center justify-center gap-3 active:scale-[0.99] transition-all">
+          <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z" />
+            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z" />
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z" />
+          </svg>
+          <span>تسجيل الدخول بحساب جوجل</span>
+        </button>
+
+        <button id="demo-mode-btn" class="w-full py-3 px-5 rounded-2xl font-bold text-xs sm:text-sm bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-all">
+          تجربة سريعة بدون تسجيل (وضع تجريبي)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase Setup Guide Modal (if user clicks Google Sign-In while unconfigured) -->
+  <div id="setup-guide-modal" class="fixed inset-0 z-[60] hidden items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+    <div class="w-full max-w-lg rounded-3xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-extrabold flex items-center gap-2"><span>🔧</span><span>تفعيل تسجيل الدخول بجوجل</span></h3>
+        <button id="close-setup-guide-btn" class="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white">✕</button>
+      </div>
+      <ol class="space-y-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 list-decimal list-inside leading-relaxed mb-5">
+        <li>أنشئ مشروعاً مجانياً على <strong>Firebase Console</strong> وأضف تطبيق ويب (Web App).</li>
+        <li>انسخ كائن <code class="font-mono text-indigo-500">firebaseConfig</code> واستبدله في أعلى قسم <code class="font-mono">&lt;script type="module"&gt;</code> بملف <code class="font-mono">index.html</code>.</li>
+        <li>من <strong>Authentication &gt; Sign-in method</strong> فعّل خيار <strong>Google</strong>.</li>
+        <li>من <strong>Authentication &gt; Settings &gt; Authorized domains</strong> أضف رابط GitHub Pages الخاص بك (مثل <code class="font-mono">username.github.io</code>).</li>
+        <li>من <strong>Firestore Database</strong> أنشئ قاعدة بيانات في وضع Production ثم انشر قواعد الأمان.</li>
+      </ol>
+      <div class="flex gap-2">
+        <button id="guide-start-demo-btn" class="flex-1 py-3 rounded-2xl font-extrabold text-sm text-white bg-indigo-600 hover:bg-indigo-500 transition-all">ابدأ بالوضع التجريبي الآن</button>
+        <button id="guide-close-btn" class="px-5 py-3 rounded-2xl font-bold text-sm bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- TOP HEADER & NAVIGATION BAR                                           -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-40 bg-white/80 dark:bg-navy-900/80 glass-card border-b border-slate-200/80 dark:border-slate-800/80">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+      <!-- Brand + Live Count -->
+      <div class="flex items-center gap-3 min-w-0">
+        <button id="brand-logo-btn" class="flex items-center gap-2.5 text-right group">
+          <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-500 via-violet-500 to-emerald-500 flex items-center justify-center text-white shadow-md shadow-indigo-500/20 group-hover:scale-105 transition-transform shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l4 2m6-2a10 10 0 11-20 0 10 10 0 0120 0z" />
+            </svg>
+          </div>
+          <div class="hidden sm:block">
+            <h1 class="text-base font-extrabold leading-tight flex items-center gap-1.5">
+              <span>ذاكر لايف</span>
+              <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">LIVE</span>
+            </h1>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 font-semibold flex items-center gap-1">
+              <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span><strong id="header-live-count" class="font-mono">0</strong> بيذاكروا الآن</span>
+            </p>
+          </div>
+        </button>
+
+        <span id="sync-status-badge" class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25 hidden md:inline-flex">
+          وضع تجريبي
+        </span>
+      </div>
+
+      <!-- Right Controls: XP Bar, Theme Toggle, Profile -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <!-- XP & Level Pill -->
+        <button id="header-xp-btn" class="hidden sm:flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-100 dark:bg-navy-800 border border-slate-200/80 dark:border-slate-700/70 hover:border-indigo-500/40 transition-all">
+          <span id="header-level-badge" class="px-2 py-0.5 rounded-lg text-[11px] font-mono font-extrabold bg-indigo-600 text-white">Lv.1</span>
+          <div class="text-right w-24">
+            <div class="flex items-center justify-between text-[10px] font-bold">
+              <span id="header-level-title" class="truncate">مبتدئ</span>
+              <span id="header-xp-text" class="font-mono text-indigo-600 dark:text-indigo-400">0 XP</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 mt-1 overflow-hidden">
+              <div id="header-xp-bar" class="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-500" style="width: 0%"></div>
+            </div>
+          </div>
+        </button>
+
+        <!-- Theme Toggle -->
+        <button id="theme-toggle-btn" title="تبديل الوضع الليلي/النهاري" class="p-2.5 rounded-xl bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 transition-all">
+          <svg class="w-4 h-4 hidden dark:block" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+          </svg>
+          <svg class="w-4 h-4 block dark:hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+          </svg>
+        </button>
+
+        <!-- Profile Button -->
+        <button id="open-profile-btn" class="flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-2xl bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200/70 dark:border-slate-700/70 transition-all">
+          <div id="header-user-avatar-wrap" class="shrink-0">
+            <div class="w-7 h-7 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-extrabold text-xs flex items-center justify-center">ط</div>
+          </div>
+          <span id="header-user-name" class="text-xs font-extrabold max-w-[90px] truncate">طالب مجتهد</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="max-w-6xl mx-auto px-4 pb-3 flex items-center gap-2 overflow-x-auto">
+      <button data-tab="timer" class="nav-tab-btn shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all bg-indigo-600 text-white shadow-md shadow-indigo-500/20">
+        <span>⏱️</span><span>المؤقت المباشر</span>
+      </button>
+      <button data-tab="leaderboard" class="nav-tab-btn shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800">
+        <span>🏆</span><span>المتصدرين لايف</span>
+      </button>
+      <button data-tab="rooms" class="nav-tab-btn shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800">
+        <span>🏠</span><span>غرف المذاكرة</span>
+        <span id="nav-rooms-count" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">4</span>
+      </button>
+      <button data-tab="challenges" class="nav-tab-btn shrink-0 relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800">
+        <span>🎯</span><span>التحديات والأوسمة</span>
+        <span id="nav-claimable-dot" class="hidden w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+      </button>
+    </nav>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- MAIN CONTENT CONTAINER                                                -->
+  <!-- ===================================================================== -->
+  <main class="max-w-6xl mx-auto px-4 py-6 pb-20">
+
+    <!-- =================================================================== -->
+    <!-- VIEW 1: LIVE STUDY TIMER & PERSONAL STATS                           -->
+    <!-- =================================================================== -->
+    <section id="view-timer" class="app-view grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Left/Main Column: Timer Card -->
+      <div class="lg:col-span-7 space-y-6">
+        <div id="timer-card" class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 sm:p-7 shadow-sm transition-all duration-300">
+          <!-- Mode Switcher & Mini Today Stat -->
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div class="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-navy-800 border border-slate-200/70 dark:border-slate-700/70">
+              <button id="mode-open-btn" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm">
+                مؤقت مفتوح ⏱️
+              </button>
+              <button id="mode-pomodoro-btn" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400">
+                بومودورو 🍅
+              </button>
+            </div>
+            <div class="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-2">
+              <span>اليوم:</span>
+              <span id="timer-today-mini" class="font-mono tabular-nums text-indigo-600 dark:text-indigo-400 font-extrabold" dir="ltr">00:00:00</span>
+              <span id="stat-rank-mini" class="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[11px]">الترتيب #1</span>
+            </div>
+          </div>
+
+          <!-- Pomodoro Controls (Hidden in Open Mode) -->
+          <div id="pomodoro-controls" class="hidden mb-5 p-4 rounded-2xl bg-slate-50 dark:bg-navy-800/70 border border-slate-200/70 dark:border-slate-700/60 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span id="pomo-phase-badge" class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">وقت المذاكرة 🎯</span>
+              <button id="pomo-skip-phase-btn" class="text-xs font-bold text-slate-500 hover:text-indigo-500 transition-colors">تبديل المرحلة ⇄</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button data-work="25" data-break="5" class="pomo-preset-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white shadow-sm">25 / 5</button>
+              <button data-work="50" data-break="10" class="pomo-preset-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">50 / 10</button>
+              <button data-work="90" data-break="15" class="pomo-preset-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">90 / 15</button>
+              <div class="flex items-center gap-1.5 mr-auto">
+                <input id="custom-pomo-work" type="number" min="1" max="180" placeholder="دقائق" class="w-20 px-2.5 py-1.5 rounded-xl text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                <button id="apply-custom-pomo-btn" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-700 hover:bg-indigo-600 hover:text-white transition-all">ضبط</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Circular Live Timer Ring -->
+          <div class="flex flex-col items-center justify-center my-4">
+            <div id="timer-status-badge" class="mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-500">
+              <span id="timer-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+              <span id="timer-status-text">جاهز للمذاكرة</span>
+            </div>
+
+            <div class="relative w-60 h-60 sm:w-64 sm:h-64 flex items-center justify-center">
+              <svg class="w-full h-full" viewBox="0 0 240 240">
+                <circle cx="120" cy="120" r="106" fill="none" stroke="currentColor" stroke-width="10" class="text-slate-100 dark:text-slate-800/90" />
+                <circle id="timer-progress-ring" cx="120" cy="120" r="106" fill="none" stroke="#6366f1" stroke-width="10" stroke-linecap="round" stroke-dasharray="666.02" stroke-dashoffset="666.02" class="progress-ring-circle" />
+              </svg>
+              <div class="absolute inset-0 flex flex-col items-center justify-center text-center px-4">
+                <div id="timer-display" class="font-mono tabular-nums text-4xl sm:text-[42px] font-extrabold tracking-tight" dir="ltr">00:00:00</div>
+                <p id="timer-ring-subtitle" class="text-xs font-bold text-slate-400 mt-1.5">تقدم الهدف اليومي: 0%</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subject Input & Quick Chips -->
+          <div class="mt-4 space-y-2.5">
+            <label for="subject-input" class="block text-xs font-bold text-slate-500 dark:text-slate-400">بتذاكر إيه دلوقتي؟</label>
+            <input id="subject-input" type="text" value="مذاكرة عامة" maxlength="40" placeholder="اكتب اسم المادة أو المهمة..." class="w-full px-4 py-3 rounded-2xl text-sm font-bold bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" class="subject-chip px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors">💻 برمجة</button>
+              <button type="button" class="subject-chip px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors">📐 رياضيات</button>
+              <button type="button" class="subject-chip px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors">📖 إنجليزي</button>
+              <button type="button" class="subject-chip px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors">🧪 علوم</button>
+              <button type="button" class="subject-chip px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors">📝 مراجعة نهائية</button>
+            </div>
+          </div>
+
+          <!-- Primary Action Buttons -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-6">
+            <button id="start-pause-btn" class="w-full py-3.5 px-6 rounded-2xl font-extrabold text-base text-white bg-gradient-to-r from-indigo-600 to-violet-600 shadow-lg flex items-center justify-center gap-2 active:scale-[0.99] transition-all">
+              <span id="start-pause-icon">▶</span>
+              <span id="start-pause-label">ابدأ المذاكرة</span>
+            </button>
+            <button id="finish-session-btn" disabled class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700 cursor-not-allowed flex items-center justify-center gap-2 transition-all">
+              <span>✓</span>
+              <span>إنهاء وحفظ الجلسة</span>
+            </button>
+          </div>
+
+          <!-- Ambient Focus Sound Bar -->
+          <div class="mt-6 pt-5 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-xs font-bold text-slate-500 dark:text-slate-400 ml-1">🎧 أصوات التركيز:</span>
+              <button data-sound="off" class="sound-mode-btn px-2.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white shadow-sm">صامت</button>
+              <button data-sound="rain" class="sound-mode-btn px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">🌧️ مطر</button>
+              <button data-sound="brown" class="sound-mode-btn px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">🌊 ضوضاء بنية</button>
+              <button data-sound="binaural" class="sound-mode-btn px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">🧠 تركيز 40Hz</button>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-xs">🔊</span>
+              <input id="sound-volume-slider" type="range" min="0" max="100" value="35" class="w-24 accent-indigo-600 cursor-pointer" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Column: Stats & Session History -->
+      <div class="lg:col-span-5 space-y-6">
+        <!-- Personal Stats Grid -->
+        <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm space-y-4">
+          <h2 class="text-base font-extrabold flex items-center gap-2"><span>📊</span><span>إحصائياتك المباشرة</span></h2>
+          <div class="grid grid-cols-3 gap-2.5">
+            <div class="p-3 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-center">
+              <p class="text-[11px] font-bold text-slate-500 dark:text-slate-400">اليوم</p>
+              <p id="stat-today" class="font-mono tabular-nums text-sm sm:text-base font-extrabold text-indigo-600 dark:text-indigo-400 mt-1" dir="ltr">00:00:00</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-center">
+              <p class="text-[11px] font-bold text-slate-500 dark:text-slate-400">الأسبوع</p>
+              <p id="stat-week" class="font-mono tabular-nums text-sm sm:text-base font-extrabold text-emerald-600 dark:text-emerald-400 mt-1" dir="ltr">00:00:00</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-violet-500/10 border border-violet-500/20 text-center">
+              <p class="text-[11px] font-bold text-slate-500 dark:text-slate-400">الإجمالي</p>
+              <p id="stat-total" class="font-mono tabular-nums text-sm sm:text-base font-extrabold text-violet-600 dark:text-violet-400 mt-1" dir="ltr">00:00:00</p>
+            </div>
+          </div>
+
+          <!-- Daily Goal Progress -->
+          <div class="p-4 rounded-2xl bg-slate-50 dark:bg-navy-800/70 border border-slate-200/70 dark:border-slate-700/60">
+            <div class="flex items-center justify-between text-xs font-bold mb-2">
+              <span>🎯 هدفك اليومي</span>
+              <span id="stat-goal-pct" class="font-mono text-indigo-600 dark:text-indigo-400">0%</span>
+            </div>
+            <div class="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div id="stat-goal-bar" class="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-500" style="width: 0%"></div>
+            </div>
+            <p id="stat-goal-text" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-2">0 / 120 دقيقة</p>
+          </div>
+        </div>
+
+        <!-- Recent Sessions List -->
+        <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-base font-extrabold flex items-center gap-2"><span>🗓️</span><span>جلساتك الأخيرة</span></h2>
+            <span id="sessions-count-badge" class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500">0 جلسة</span>
+          </div>
+          <div id="sessions-list" class="space-y-2.5 max-h-[340px] overflow-y-auto pl-1">
+            <div class="text-center py-6 text-xs text-slate-400">لسه مفيش جلسات محفوظة. ابدأ أول جلسة دلوقتي! 🚀</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- VIEW 2: LIVE LEADERBOARD                                            -->
+    <!-- =================================================================== -->
+    <section id="view-leaderboard" class="app-view hidden space-y-6">
+      <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <div>
+            <h2 class="text-xl font-extrabold flex items-center gap-2">
+              <span>🏆</span>
+              <span>لوحة المتصدرين المباشرة</span>
+              <span class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">LIVE</span>
+            </h2>
+            <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+              <strong id="lb-active-studiers-count" class="font-mono text-emerald-600 dark:text-emerald-400">0</strong> طالب بيذاكروا الآن والعدادات بتتحدث كل ثانية!
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Time Filter -->
+            <div class="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-navy-800 border border-slate-200/70 dark:border-slate-700/70">
+              <button data-filter="today" class="lb-filter-btn px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm">اليوم</button>
+              <button data-filter="week" class="lb-filter-btn px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400">الأسبوع</button>
+              <button data-filter="all" class="lb-filter-btn px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400">الكل</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Top 3 Podium -->
+        <div id="podium-grid" class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6 pt-2"></div>
+
+        <!-- Scope Filter & Search Bar -->
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4 pt-4 border-t border-slate-200/70 dark:border-slate-800">
+          <div class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-navy-800">
+            <button data-scope="all" class="lb-scope-btn px-3 py-1 rounded-lg text-xs font-bold bg-white dark:bg-slate-700 text-indigo-600 dark:text-white shadow-sm">كل الطلاب</button>
+            <button data-scope="room" class="lb-scope-btn px-3 py-1 rounded-lg text-xs font-bold text-slate-500 dark:text-slate-400">غرفتي فقط 🏠</button>
+          </div>
+          <input id="lb-search-input" type="search" placeholder="ابحث عن اسم طالب..." class="w-full sm:w-64 px-3.5 py-2 rounded-xl text-xs sm:text-sm bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+
+        <!-- Full Ranked List -->
+        <div id="leaderboard-list" class="space-y-2.5"></div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- VIEW 3: LIVE STUDY ROOMS                                            -->
+    <!-- =================================================================== -->
+    <section id="view-rooms" class="app-view hidden space-y-6">
+      <!-- Rooms Lobby -->
+      <div id="rooms-lobby-section" class="space-y-5">
+        <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+          <div>
+            <h2 class="text-xl font-extrabold flex items-center gap-2"><span>🏠</span><span>غرف المذاكرة الجماعية</span></h2>
+            <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">انضم لغرفة نشطة أو أنشئ غرفتك الخاصة وشارك الكود مع أصحابك</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <form id="quick-join-code-form" class="flex items-center gap-2 flex-1 sm:flex-initial">
+              <input id="quick-join-code-input" type="text" placeholder="كود الغرفة..." maxlength="10" class="w-full sm:w-36 px-3.5 py-2.5 rounded-2xl text-xs font-mono uppercase bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button type="submit" class="px-4 py-2.5 rounded-2xl text-xs font-extrabold bg-slate-200 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white transition-all">دخول</button>
+            </form>
+            <button id="open-create-room-btn" class="px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold text-white bg-indigo-600 hover:bg-indigo-500 shadow-md shadow-indigo-500/20 transition-all">+ إنشاء غرفة</button>
+          </div>
+        </div>
+
+        <div id="rooms-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
+      </div>
+
+      <!-- Inside Active Room -->
+      <div id="room-inside-section" class="hidden space-y-5">
+        <!-- Room Top Bar -->
+        <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+          <div class="flex items-center gap-3">
+            <div id="inside-room-emoji" class="w-12 h-12 rounded-2xl bg-indigo-500/10 flex items-center justify-center text-2xl">📚</div>
+            <div>
+              <h2 id="inside-room-name" class="text-lg font-extrabold">غرفة المذاكرة</h2>
+              <div class="flex items-center gap-2 mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-bold">
+                <span>الكود: <strong id="inside-room-code" class="font-mono text-indigo-600 dark:text-indigo-400">GENERAL</strong></span>
+                <button id="copy-room-code-btn" class="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/20 text-[11px]">نسخ 📋</button>
+                <span>• <strong id="inside-room-member-count">0</strong> عضو</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5">
+            <!-- Mini Timer Controls Inside Room -->
+            <div class="flex items-center gap-2 px-3 py-2 rounded-2xl bg-slate-100 dark:bg-navy-800 border border-slate-200/70 dark:border-slate-700/70">
+              <span id="room-mini-timer" class="font-mono tabular-nums text-sm font-extrabold" dir="ltr">00:00:00</span>
+              <button id="room-mini-start-pause-btn" class="px-3 py-1 rounded-xl text-xs font-extrabold bg-indigo-600 text-white">▶ ابدأ</button>
+            </div>
+            <label class="inline-flex items-center gap-2 px-3 py-2 rounded-2xl bg-slate-100 dark:bg-navy-800 text-xs font-bold cursor-pointer">
+              <input id="silent-focus-toggle" type="checkbox" class="accent-indigo-600 rounded" />
+              <span>تركيز صامت 🤫</span>
+            </label>
+            <button id="leave-room-btn" class="px-4 py-2 rounded-2xl text-xs font-extrabold bg-rose-500/10 hover:bg-rose-600 text-rose-600 dark:text-rose-400 hover:text-white transition-all">مغادرة الغرفة</button>
+          </div>
+        </div>
+
+        <!-- Quick Cheer Bar -->
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-slate-500 dark:text-slate-400">تشجيع سريع:</span>
+          <button data-cheer="عاش يا أبطال! 🔥" class="cheer-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500 transition-all">عاش يا أبطال! 🔥</button>
+          <button data-cheer="كمّلوا التركيز 💪" class="cheer-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500 transition-all">كمّلوا التركيز 💪</button>
+          <button data-cheer="بالتوفيق للجميع ✨" class="cheer-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500 transition-all">بالتوفيق للجميع ✨</button>
+          <button data-cheer="استراحة سريعة ☕" class="cheer-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500 transition-all">استراحة سريعة ☕</button>
+        </div>
+
+        <!-- Members Grid & Chat Panel -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div id="room-members-col" class="lg:col-span-8">
+            <div id="room-members-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5"></div>
+          </div>
+
+          <div id="room-chat-panel" class="lg:col-span-4 rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm flex flex-col h-[380px]">
+            <h3 class="text-sm font-extrabold mb-3 flex items-center gap-2"><span>💬</span><span>دردشة الغرفة</span></h3>
+            <div id="room-chat-messages" class="flex-1 overflow-y-auto space-y-2 text-xs pl-1 mb-3"></div>
+            <form id="room-chat-form" class="flex items-center gap-2">
+              <input id="room-chat-input" type="text" maxlength="160" placeholder="اكتب رسالة مشجعة..." class="flex-1 px-3.5 py-2.5 rounded-xl text-xs bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button type="submit" class="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-indigo-600 text-white hover:bg-indigo-500">إرسال</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- VIEW 4: CHALLENGES, XP & BADGES                                     -->
+    <!-- =================================================================== -->
+    <section id="view-challenges" class="app-view hidden space-y-6">
+      <!-- Level Overview Banner -->
+      <div class="rounded-3xl bg-gradient-to-l from-indigo-600 via-violet-600 to-indigo-700 text-white p-6 shadow-lg">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+          <div class="flex items-center gap-4">
+            <div class="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur flex items-center justify-center font-mono text-2xl font-black">
+              <span id="challenges-level-num">1</span>
+            </div>
+            <div>
+              <p class="text-xs text-indigo-100 font-bold">مستواك الحالي</p>
+              <h2 id="challenges-level-title" class="text-2xl font-extrabold">مبتدئ</h2>
+            </div>
+          </div>
+          <div class="text-left">
+            <p id="challenges-total-xp" class="font-mono text-2xl font-black">0 XP</p>
+            <p id="challenges-xp-progress-label" class="text-xs text-indigo-100 font-bold">0 / 150 XP</p>
+          </div>
+        </div>
+        <div class="w-full h-3 rounded-full bg-white/20 overflow-hidden">
+          <div id="challenges-xp-bar" class="h-full rounded-full bg-emerald-400 transition-all duration-500" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <!-- Daily & Weekly Challenges -->
+      <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 shadow-sm">
+        <h3 class="text-lg font-extrabold mb-4 flex items-center gap-2"><span>🎯</span><span>التحديات اليومية والأسبوعية</span></h3>
+        <div id="challenges-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+      </div>
+
+      <!-- Badges Collection -->
+      <div class="rounded-3xl bg-white dark:bg-navy-900 border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 shadow-sm">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-lg font-extrabold flex items-center gap-2"><span>🏅</span><span>أوسمة الإنجاز</span></h3>
+          <span id="badges-unlocked-count" class="px-3 py-1 rounded-xl text-xs font-mono font-extrabold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">0 / 8</span>
+        </div>
+        <div id="badges-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3.5"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- CREATE ROOM MODAL                                                     -->
+  <!-- ===================================================================== -->
+  <div id="create-room-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+    <div class="w-full max-w-md rounded-3xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-extrabold flex items-center gap-2"><span>🏠</span><span>إنشاء غرفة مذاكرة جديدة</span></h3>
+        <button id="close-create-room-modal-btn" class="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white">✕</button>
+      </div>
+      <form id="create-room-form" class="space-y-4">
+        <div>
+          <label for="new-room-name" class="block text-xs font-bold mb-1.5 text-slate-500 dark:text-slate-400">اسم الغرفة</label>
+          <input id="new-room-name" type="text" required maxlength="40" placeholder="مثلاً: مذاكرة فاينل برمجة" class="w-full px-4 py-3 rounded-2xl text-sm font-bold bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="new-room-subject" class="block text-xs font-bold mb-1.5 text-slate-500 dark:text-slate-400">المادة / التخصص</label>
+          <input id="new-room-subject" type="text" required maxlength="30" placeholder="مثلاً: حاسبات / ثانوية عامة" class="w-full px-4 py-3 rounded-2xl text-sm font-bold bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <button type="submit" class="w-full py-3.5 rounded-2xl font-extrabold text-sm text-white bg-indigo-600 hover:bg-indigo-500 shadow-lg transition-all">إنشاء ودخول الغرفة 🚀</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- PROFILE SETTINGS MODAL                                                -->
+  <!-- ===================================================================== -->
+  <div id="profile-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+    <div class="w-full max-w-md rounded-3xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl">
+      <div class="flex items-center justify-between mb-5">
+        <h3 class="text-lg font-extrabold flex items-center gap-2"><span>👤</span><span>حسابك وإعداداتك</span></h3>
+        <button id="close-profile-modal-btn" class="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white">✕</button>
+      </div>
+
+      <div class="flex items-center gap-3.5 p-3.5 rounded-2xl bg-slate-50 dark:bg-navy-800/70 border border-slate-200/70 dark:border-slate-700/60 mb-5">
+        <div id="modal-avatar-wrap" class="shrink-0"></div>
+        <div class="min-w-0">
+          <p id="modal-display-name" class="text-sm font-extrabold truncate">طالب مجتهد</p>
+          <p id="modal-email" class="text-xs text-slate-500 dark:text-slate-400 truncate">demo@zakerlive.app</p>
+        </div>
+      </div>
+
+      <form id="profile-form" class="space-y-4">
+        <div>
+          <label for="profile-name-input" class="block text-xs font-bold mb-1.5 text-slate-500 dark:text-slate-400">الاسم الظاهر في المتصدرين</label>
+          <input id="profile-name-input" type="text" required maxlength="30" class="w-full px-4 py-3 rounded-2xl text-sm font-bold bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="profile-goal-input" class="block text-xs font-bold mb-1.5 text-slate-500 dark:text-slate-400">هدفك اليومي (بالدقائق)</label>
+          <input id="profile-goal-input" type="number" min="10" max="960" required class="w-full px-4 py-3 rounded-2xl text-sm font-mono font-bold bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <button type="submit" class="w-full py-3 rounded-2xl font-extrabold text-sm text-white bg-indigo-600 hover:bg-indigo-500 transition-all">حفظ التعديلات ✨</button>
+      </form>
+
+      <div class="mt-4 pt-4 border-t border-slate-200/70 dark:border-slate-800 space-y-2.5">
+        <button id="modal-switch-google-btn" class="w-full py-2.5 rounded-2xl font-bold text-xs bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-400 transition-all">
+          تسجيل الدخول بحساب جوجل لمزامنة بياناتك ☁️
+        </button>
+        <button id="signout-btn" class="w-full py-2.5 rounded-2xl font-bold text-xs bg-rose-500/10 hover:bg-rose-600 text-rose-600 dark:text-rose-400 hover:text-white transition-all">
+          تسجيل الخروج
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- FIREBASE v10.12.5 + REAL-TIME LIVE APPLICATION LOGIC                  -->
+  <!-- ===================================================================== -->
+  <script type="module">
+    // =========================================================
+    // إعدادات Firebase الخاصة بمشروعك (zaker-live)
+    // =========================================================
+    const firebaseConfig = {
+      apiKey: "AIzaSyAXT0GH4eP8eX-hHogytwJyCeqZLqGj2cs",
+      authDomain: "zaker-live.firebaseapp.com",
+      projectId: "zaker-live",
+      storageBucket: "zaker-live.firebasestorage.app",
+      messagingSenderId: "849915783628",
+      appId: "1:849915783628:web:3a61f58d4c6ca09a485569"
+    };
+
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      signInWithPopup,
+      signInWithRedirect,
+      getRedirectResult,
+      onAuthStateChanged,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+    import {
+      getFirestore,
+      doc,
+      getDoc,
+      setDoc,
+      addDoc,
+      collection,
+      onSnapshot,
+      serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+
+    // =========================================================================
+    // 1. CONSTANTS & DEFAULT DATA
+    // =========================================================================
+    const isFirebaseConfigured = firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_API_KEY";
+    const RING_CIRCUMFERENCE = 2 * Math.PI * 106;
+    const HEARTBEAT_MS = 60 * 1000; // Auto-checkpoint every 60 seconds
+    const STALE_GUARD_MS = 10 * 60 * 1000; // 10 minutes stale guard
+
+    const DEFAULT_ROOMS = [
+      { id: "room-general", name: "غرفة المذاكرة العامة", subject: "مذاكرة عامة", emoji: "📚", code: "GENERAL" },
+      { id: "room-cs", name: "برمجة وحاسبات 💻", subject: "برمجة", emoji: "💻", code: "CSCODE" },
+      { id: "room-focus", name: "تركيز عميق بدون كلام 🤫", subject: "تركيز عميق", emoji: "🤫", code: "SILENT" },
+      { id: "room-night", name: "سهرة امتحانات 🌙", subject: "امتحانات", emoji: "🌙", code: "NIGHT1" }
+    ];
+
+    const LEVELS = [
+      { level: 1, title: "مبتدئ", minXP: 0 },
+      { level: 2, title: "مجتهد", minXP: 150 },
+      { level: 3, title: "دحيح", minXP: 400 },
+      { level: 4, title: "نجم التركيز", minXP: 800 },
+      { level: 5, title: "أسطورة المذاكرة", minXP: 1500 }
+    ];
+
+    const CHALLENGES_DEF = [
+      { id: "daily_30m", title: "انطلاقة سريعة", desc: "ذاكر 30 دقيقة اليوم", xp: 60, icon: "⚡", getProg: (c) => ({ cur: Math.floor(c.todaySecs / 60), tgt: 30, unit: "دقيقة" }) },
+      { id: "daily_2h", title: "ماراثون اليوم", desc: "اجمع ساعتين مذاكرة اليوم", xp: 150, icon: "🔥", getProg: (c) => ({ cur: Math.floor(c.todaySecs / 60), tgt: 120, unit: "دقيقة" }) },
+      { id: "pomo_2", title: "محترف بومودورو", desc: "أكمل جلستين بومودورو", xp: 120, icon: "🍅", getProg: (c) => ({ cur: c.pomoCount, tgt: 2, unit: "جلسة" }) },
+      { id: "join_room", title: "روح الجماعة", desc: "انضم لأي غرفة مذاكرة جماعية", xp: 75, icon: "🏠", getProg: (c) => ({ cur: c.joinedRoom ? 1 : 0, tgt: 1, unit: "غرفة" }) },
+      { id: "weekly_10h", title: "بطل الأسبوع", desc: "اجمع 10 ساعات مذاكرة هذا الأسبوع", xp: 300, icon: "🏆", getProg: (c) => ({ cur: Math.floor(c.weekSecs / 3600), tgt: 10, unit: "ساعة" }) }
+    ];
+
+    const BADGES_DEF = [
+      { id: "first_session", icon: "🌱", title: "أول جلسة", desc: "أكمل أول جلسة مذاكرة", check: (c) => c.sessionCount >= 1 },
+      { id: "one_hour", icon: "⏱️", title: "ساعة تركيز", desc: "ذاكر ساعة إجمالاً", check: (c) => c.totalSecs >= 3600 },
+      { id: "marathon_3h", icon: "🔥", title: "ماراثون 3 ساعات", desc: "ذاكر 3 ساعات في يوم واحد", check: (c) => c.todaySecs >= 10800 },
+      { id: "pomo_master", icon: "🍅", title: "بومودورو ماستر", desc: "أكمل 3 جلسات بومودورو", check: (c) => c.pomoCount >= 3 },
+      { id: "team_spirit", icon: "🤝", title: "روح الجماعة", desc: "انضم لغرفة مذاكرة", check: (c) => c.joinedRoom },
+      { id: "week_star", icon: "⭐", title: "نجم الأسبوع", desc: "ذاكر 5 ساعات في أسبوع", check: (c) => c.weekSecs >= 18000 },
+      { id: "night_owl", icon: "🦉", title: "بومة الليل", desc: "ذاكر بعد 10 مساءً", check: (c) => c.studiedAtNight },
+      { id: "study_legend", icon: "👑", title: "أسطورة المذاكرة", desc: "صل لـ 1000 نقطة XP", check: (c) => c.xp >= 1000 }
+    ];
+
+    // Demo Mode Sample Users (only used in Demo Mode)
+    const DEMO_BOOT_MS = Date.now();
+    const DEMO_USERS = [
+      { uid: "demo_1", name: "أحمد طارق", photoURL: "", isStudying: true, studyingSince: DEMO_BOOT_MS - 1800000, lastHeartbeat: DEMO_BOOT_MS, currentSubject: "برمجة", currentRoomId: "room-cs", todayDate: getTodayKey(), todaySeconds: 3200, weekId: getWeekKey(), weekSeconds: 18400, totalSeconds: 61200, xp: 420 },
+      { uid: "demo_2", name: "سارة محمود", photoURL: "", isStudying: true, studyingSince: DEMO_BOOT_MS - 2400000, lastHeartbeat: DEMO_BOOT_MS, currentSubject: "داتا ستركتشر", currentRoomId: "room-cs", todayDate: getTodayKey(), todaySeconds: 4100, weekId: getWeekKey(), weekSeconds: 22100, totalSeconds: 74500, xp: 680 },
+      { uid: "demo_3", name: "يوسف خالد", photoURL: "", isStudying: true, studyingSince: DEMO_BOOT_MS - 900000, lastHeartbeat: DEMO_BOOT_MS, currentSubject: "رياضيات", currentRoomId: "room-general", todayDate: getTodayKey(), todaySeconds: 2150, weekId: getWeekKey(), weekSeconds: 12900, totalSeconds: 39400, xp: 310 },
+      { uid: "demo_4", name: "مريم علي", photoURL: "", isStudying: false, studyingSince: null, lastHeartbeat: DEMO_BOOT_MS, currentSubject: "إنجليزي", currentRoomId: "room-focus", todayDate: getTodayKey(), todaySeconds: 1850, weekId: getWeekKey(), weekSeconds: 10500, totalSeconds: 28900, xp: 240 }
+    ];
+
+    // =========================================================================
+    // 2. APPLICATION STATE
+    // =========================================================================
+    let app = null;
+    let auth = null;
+    let db = null;
+    let isDemoMode = false;
+    let currentUser = null; // Firebase Auth User or Demo User
+
+    let userProfile = {
+      uid: "demo_me",
+      name: "طالب مجتهد",
+      photoURL: "",
+      isStudying: false,
+      studyingSince: null,
+      lastHeartbeat: Date.now(),
+      currentSubject: "مذاكرة عامة",
+      currentRoomId: null,
+      todayDate: getTodayKey(),
+      todaySeconds: 0,
+      weekId: getWeekKey(),
+      weekSeconds: 0,
+      totalSeconds: 0,
+      dailyGoalMinutes: 120,
+      xp: 0,
+      unlockedBadges: [],
+      claimedChallenges: {}
+    };
+
+    // Runtime trackers
+    let allUsers = [];
+    let customRooms = [];
+    let userSessions = [];
+    let roomMessages = [];
+    let activeRoomId = null;
+    let unsubUsers = null;
+    let unsubRooms = null;
+    let unsubSessions = null;
+    let unsubRoomMsgs = null;
+
+    let currentTab = "timer";
+    let lbFilter = "today";
+    let lbScope = "all";
+    let lbSearch = "";
+    let previousRank = null;
+    let localPomoCount = 0;
+    let localJoinedRoom = false;
+    let localStudiedAtNight = false;
+
+    // Timer State
+    let timerMode = "open"; // 'open' | 'pomodoro'
+    let isRunning = false;
+    let sessionAccumulatedSecs = 0;
+    let segmentStartMs = null;
+    let syncedStartMs = null;
+    let pomoWorkMins = 25;
+    let pomoBreakMins = 5;
+    let pomoPhase = "work";
+    let pomoRemainingSecs = 25 * 60;
+    let uiInterval = null;
+    let heartbeatInterval = null;
+
+    // Web Audio API
+    let audioCtx = null;
+    let activeAudioNodes = [];
+    let masterGain = null;
+
+    // =========================================================================
+    // 3. HELPERS
+    // =========================================================================
+    function getTodayKey() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function getWeekKey() {
+      const d = new Date();
+      const temp = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+      const dayNum = temp.getUTCDay() || 7;
+      temp.setUTCDate(temp.getUTCDate() + 4 - dayNum);
+      const yearStart = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1));
+      const weekNo = Math.ceil((((temp - yearStart) / 86400000) + 1) / 7);
+      return `${temp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+    }
+
+    function formatHMS(secs) {
+      const s = Math.max(0, Math.floor(secs));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function renderAvatarHTML(photoURL, name, sizeClass = "w-10 h-10 text-sm") {
+      const initial = escapeHtml((name || "ط").trim().charAt(0).toUpperCase());
+      if (photoURL) {
+        return `<img src="${escapeHtml(photoURL)}" alt="${escapeHtml(name)}" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" class="${sizeClass} rounded-xl object-cover shrink-0" /><div style="display:none" class="${sizeClass} rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-extrabold items-center justify-center shrink-0">${initial}</div>`;
+      }
+      return `<div class="${sizeClass} rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-extrabold flex items-center justify-center shrink-0">${initial}</div>`;
+    }
+
+    function showToast(msg, type = "info") {
+      const container = document.getElementById("toast-container");
+      const el = document.createElement("div");
+      const styles = {
+        success: "bg-emerald-600 text-white",
+        error: "bg-rose-600 text-white",
+        amber: "bg-amber-500 text-slate-950",
+        info: "bg-slate-800 dark:bg-indigo-600 text-white"
+      };
+      el.className = `pointer-events-auto px-4 py-3 rounded-2xl text-xs sm:text-sm font-bold shadow-lg transition-all duration-300 translate-y-2 opacity-0 ${styles[type] || styles.info}`;
+      el.textContent = msg;
+      container.appendChild(el);
+      requestAnimationFrame(() => el.classList.remove("translate-y-2", "opacity-0"));
+      setTimeout(() => {
+        el.classList.add("opacity-0", "translate-y-2");
+        setTimeout(() => el.remove(), 300);
+      }, 3500);
+    }
+
+    function spawnCheerBubble(sender, text) {
+      if (document.getElementById("silent-focus-toggle").checked) return;
+      const overlay = document.getElementById("cheer-overlay");
+      const b = document.createElement("div");
+      b.className = "cheer-bubble px-4 py-2.5 rounded-2xl bg-white/95 dark:bg-navy-800/95 border border-indigo-500/30 shadow-xl text-xs sm:text-sm font-extrabold flex items-center gap-2";
+      b.innerHTML = `<span class="text-indigo-600 dark:text-indigo-400">${escapeHtml(sender)}:</span><span>${escapeHtml(text)}</span>`;
+      overlay.appendChild(b);
+      setTimeout(() => b.remove(), 3500);
+    }
+
+    function launchConfetti() {
+      const canvas = document.getElementById("confetti-canvas");
+      canvas.classList.remove("hidden");
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      const ctx = canvas.getContext("2d");
+      const colors = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6"];
+      const particles = Array.from({ length: 80 }, () => ({
+        x: Math.random() * canvas.width,
+        y: -15 - Math.random() * 100,
+        vx: (Math.random() - 0.5) * 6,
+        vy: 3 + Math.random() * 5,
+        size: 5 + Math.random() * 6,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        rot: Math.random() * 360,
+        vrot: (Math.random() - 0.5) * 10
+      }));
+      let f = 0;
+      function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        particles.forEach((p) => {
+          p.x += p.vx; p.y += p.vy; p.vy += 0.08; p.rot += p.vrot;
+          ctx.save(); ctx.translate(p.x, p.y); ctx.rotate((p.rot * Math.PI) / 180);
+          ctx.fillStyle = p.color; ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
+          ctx.restore();
+        });
+        if (++f < 105) requestAnimationFrame(draw);
+        else canvas.classList.add("hidden");
+      }
+      requestAnimationFrame(draw);
+    }
+
+    // =========================================================================
+    // 4. WEB AUDIO API (AMBIENT FOCUS SOUNDS + CHIME)
+    // =========================================================================
+    function ensureAudio() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    }
+
+    function stopAmbientSound() {
+      activeAudioNodes.forEach((n) => {
+        try { if (n.stop) n.stop(); } catch (e) {}
+        try { n.disconnect(); } catch (e) {}
+      });
+      activeAudioNodes = [];
+      masterGain = null;
+    }
+
+    function setAmbientSound(mode) {
+      stopAmbientSound();
+      document.querySelectorAll(".sound-mode-btn").forEach((btn) => {
+        btn.className = btn.dataset.sound === mode
+          ? "sound-mode-btn px-2.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white shadow-sm"
+          : "sound-mode-btn px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700";
+      });
+      if (mode === "off") return;
+      ensureAudio();
+      if (!audioCtx) return;
+
+      const vol = (parseInt(document.getElementById("sound-volume-slider").value, 10) || 35) / 100;
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = vol * 0.35;
+      masterGain.connect(audioCtx.destination);
+      activeAudioNodes.push(masterGain);
+
+      if (mode === "rain" || mode === "brown") {
+        const bufSize = 2 * audioCtx.sampleRate;
+        const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+        const data = buf.getChannelData(0);
+        if (mode === "brown") {
+          let last = 0;
+          for (let i = 0; i < bufSize; i++) {
+            const w = Math.random() * 2 - 1;
+            data[i] = (last + 0.02 * w) / 1.02;
+            last = data[i];
+            data[i] *= 3.2;
+          }
+        } else {
+          let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+          for (let i = 0; i < bufSize; i++) {
+            const w = Math.random() * 2 - 1;
+            b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759;
+            b2 = 0.96900 * b2 + w * 0.1538520; b3 = 0.86650 * b3 + w * 0.3104856;
+            b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
+            data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.06;
+            b6 = w * 0.115926;
+          }
+        }
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf; src.loop = true;
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = "lowpass"; filter.frequency.value = mode === "rain" ? 950 : 380;
+        src.connect(filter); filter.connect(masterGain); src.start(0);
+        activeAudioNodes.push(src, filter);
+      } else if (mode === "binaural") {
+        const merger = audioCtx.createChannelMerger(2);
+        const oL = audioCtx.createOscillator(), oR = audioCtx.createOscillator();
+        oL.frequency.value = 180; oR.frequency.value = 220;
+        const gL = audioCtx.createGain(), gR = audioCtx.createGain();
+        gL.gain.value = 0.28; gR.gain.value = 0.28;
+        oL.connect(gL); oR.connect(gR);
+        gL.connect(merger, 0, 0); gR.connect(merger, 0, 1);
+        merger.connect(masterGain);
+        oL.start(); oR.start();
+        activeAudioNodes.push(oL, oR, gL, gR, merger);
+      }
+    }
+
+    function playChime() {
+      try {
+        ensureAudio();
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+          const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.type = "sine"; o.frequency.setValueAtTime(freq, now + i * 0.12);
+          g.gain.setValueAtTime(0.001, now + i * 0.12);
+          g.gain.exponentialRampToValueAtTime(0.15, now + i * 0.12 + 0.03);
+          g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.12 + 0.45);
+          o.connect(g); g.connect(audioCtx.destination);
+          o.start(now + i * 0.12); o.stop(now + i * 0.12 + 0.5);
+        });
+      } catch (e) {}
+    }
+
+    // =========================================================================
+    // 5. FIREBASE AUTHENTICATION & BOOTSTRAP
+    // =========================================================================
+    function initApp() {
+      if (!isFirebaseConfigured) {
+        document.getElementById("auth-config-warning").classList.remove("hidden");
+        return;
+      }
+
+      try {
+        app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+
+        getRedirectResult(auth).catch((err) => showAuthError(err));
+
+        onAuthStateChanged(auth, async (user) => {
+          if (user) {
+            isDemoMode = false;
+            currentUser = user;
+            document.getElementById("auth-screen").classList.add("hidden");
+            updateSyncBadge(true);
+            await loadOrCreateCloudProfile(user);
+            startCloudListeners();
+            startMainLoop();
+          } else if (!isDemoMode) {
+            document.getElementById("auth-screen").classList.remove("hidden");
+          }
+        });
+      } catch (err) {
+        console.error("Firebase init failed:", err);
+        document.getElementById("auth-config-warning").classList.remove("hidden");
+      }
+    }
+
+    function showAuthError(err) {
+      const box = document.getElementById("auth-error-box");
+      let msg = "حدث خطأ أثناء تسجيل الدخول. حاول مرة أخرى.";
+      if (err?.code === "auth/unauthorized-domain") {
+        msg = "⚠️ هذا النطاق (Domain) غير مصرح به في Firebase! اذهب إلى Firebase Console > Authentication > Settings > Authorized domains وأضف رابط موقعك (مثل username.github.io).";
+      } else if (err?.code === "auth/popup-closed-by-user") {
+        msg = "تم إغلاق نافذة تسجيل الدخول قبل إكمال العملية.";
+      } else if (err?.code === "auth/operation-not-allowed") {
+        msg = "⚠️ تسجيل الدخول بجوجل غير مُفعّل في Firebase Console > Authentication > Sign-in method.";
+      }
+      box.textContent = msg;
+      box.classList.remove("hidden");
+    }
+
+    async function handleGoogleSignIn() {
+      document.getElementById("auth-error-box").classList.add("hidden");
+      if (!isFirebaseConfigured || !auth) {
+        document.getElementById("setup-guide-modal").classList.replace("hidden", "flex");
+        return;
+      }
+
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (err) {
+        if (err?.code === "auth/popup-blocked") {
+          await signInWithRedirect(auth, provider);
+        } else {
+          showAuthError(err);
+        }
+      }
+    }
+
+    function enterDemoMode() {
+      isDemoMode = true;
+      currentUser = { uid: "demo_me", displayName: "طالب تجريبي", email: "demo@zakerlive.app", photoURL: "" };
+      userProfile = {
+        uid: "demo_me",
+        name: "طالب تجريبي",
+        photoURL: "",
+        isStudying: false,
+        studyingSince: null,
+        lastHeartbeat: Date.now(),
+        currentSubject: "برمجة",
+        currentRoomId: null,
+        todayDate: getTodayKey(),
+        todaySeconds: 0,
+        weekId: getWeekKey(),
+        weekSeconds: 0,
+        totalSeconds: 0,
+        dailyGoalMinutes: 120,
+        xp: 40,
+        unlockedBadges: [],
+        claimedChallenges: {}
+      };
+      allUsers = [...DEMO_USERS];
+      document.getElementById("auth-screen").classList.add("hidden");
+      document.getElementById("setup-guide-modal").classList.replace("flex", "hidden");
+      updateSyncBadge(false);
+      startMainLoop();
+      showToast("أهلاً بك في الوضع التجريبي! ✨", "info");
+    }
+
+    function updateSyncBadge(isCloud) {
+      const badge = document.getElementById("sync-status-badge");
+      const switchBtn = document.getElementById("modal-switch-google-btn");
+      if (isCloud) {
+        badge.textContent = "متصل بالسحابة ☁️";
+        badge.className = "px-3 py-1.5 rounded-xl text-[11px] font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30";
+        switchBtn.classList.add("hidden");
+      } else {
+        badge.textContent = "وضع تجريبي";
+        badge.className = "px-3 py-1.5 rounded-xl text-[11px] font-extrabold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25";
+        switchBtn.classList.remove("hidden");
+      }
+    }
+
+    // =========================================================================
+    // 6. CLOUD FIRESTORE SYNC (EXACT DATA MODEL)
+    // =========================================================================
+    async function loadOrCreateCloudProfile(user) {
+      const ref = doc(db, "users", user.uid);
+      const snap = await getDoc(ref);
+      const todayDate = getTodayKey();
+      const weekId = getWeekKey();
+
+      if (snap.exists()) {
+        const d = snap.data();
+        userProfile = {
+          uid: user.uid,
+          name: d.name || user.displayName || "طالب",
+          photoURL: d.photoURL || user.photoURL || "",
+          isStudying: false,
+          studyingSince: null,
+          lastHeartbeat: Date.now(),
+          currentSubject: d.currentSubject || "مذاكرة عامة",
+          currentRoomId: d.currentRoomId || null,
+          todayDate,
+          todaySeconds: d.todayDate === todayDate ? (d.todaySeconds || 0) : 0,
+          weekId,
+          weekSeconds: d.weekId === weekId ? (d.weekSeconds || 0) : 0,
+          totalSeconds: d.totalSeconds || 0,
+          dailyGoalMinutes: d.dailyGoalMinutes || 120,
+          xp: d.xp || 0,
+          unlockedBadges: Array.isArray(d.unlockedBadges) ? d.unlockedBadges : [],
+          claimedChallenges: d.claimedChallenges || {}
+        };
+      } else {
+        userProfile = {
+          uid: user.uid,
+          name: user.displayName || "طالب مجتهد",
+          photoURL: user.photoURL || "",
+          isStudying: false,
+          studyingSince: null,
+          lastHeartbeat: Date.now(),
+          currentSubject: "مذاكرة عامة",
+          currentRoomId: null,
+          todayDate,
+          todaySeconds: 0,
+          weekId,
+          weekSeconds: 0,
+          totalSeconds: 0,
+          dailyGoalMinutes: 120,
+          xp: 0,
+          unlockedBadges: [],
+          claimedChallenges: {}
+        };
+      }
+
+      await setDoc(ref, { ...userProfile, updatedAt: serverTimestamp() }, { merge: true });
+    }
+
+    async function patchUserDoc(patch) {
+      if (isDemoMode || !db || !currentUser) return;
+      try {
+        await setDoc(doc(db, "users", currentUser.uid), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
+      } catch (err) {
+        console.warn("Firestore patch error:", err);
+      }
+    }
+
+    function startCloudListeners() {
+      if (unsubUsers) unsubUsers();
+      if (unsubRooms) unsubRooms();
+      if (unsubSessions) unsubSessions();
+
+      unsubUsers = onSnapshot(collection(db, "users"), (snap) => {
+        allUsers = [];
+        snap.forEach((d) => allUsers.push({ uid: d.id, ...d.data() }));
+        renderLeaderboard();
+        if (activeRoomId) renderInsideRoomMembers();
+      }, (err) => console.warn("Users snapshot error:", err));
+
+      unsubRooms = onSnapshot(collection(db, "rooms"), (snap) => {
+        customRooms = [];
+        snap.forEach((d) => customRooms.push({ id: d.id, ...d.data() }));
+        renderRoomsLobby();
+      }, (err) => console.warn("Rooms snapshot error:", err));
+
+      unsubSessions = onSnapshot(collection(db, "users", currentUser.uid, "sessions"), (snap) => {
+        userSessions = [];
+        snap.forEach((d) => userSessions.push({ id: d.id, ...d.data() }));
+        userSessions.sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
+        renderSessionsList();
+      }, (err) => console.warn("Sessions snapshot error:", err));
+    }
+
+    // =========================================================================
+    // 7. QUOTA-FRIENDLY LIVE TIMER LOGIC
+    // =========================================================================
+    function isStudyingActive() {
+      return isRunning && !(timerMode === "pomodoro" && pomoPhase === "break");
+    }
+
+    function getSegmentElapsedSecs() {
+      if (!isRunning || !segmentStartMs) return 0;
+      return Math.max(0, Math.floor((Date.now() - segmentStartMs) / 1000));
+    }
+
+    function getUnsyncedStudySecs() {
+      if (!isStudyingActive() || !syncedStartMs) return 0;
+      return Math.max(0, Math.floor((Date.now() - syncedStartMs) / 1000));
+    }
+
+    function applyDateRollover() {
+      const t = getTodayKey();
+      const w = getWeekKey();
+      if (userProfile.todayDate !== t) { userProfile.todayDate = t; userProfile.todaySeconds = 0; }
+      if (userProfile.weekId !== w) { userProfile.weekId = w; userProfile.weekSeconds = 0; }
+    }
+
+    async function startTimer() {
+      if (isRunning) return;
+      applyDateRollover();
+      const now = Date.now();
+      isRunning = true;
+      segmentStartMs = now;
+      syncedStartMs = now;
+
+      const hr = new Date().getHours();
+      if (hr >= 22 || hr < 4) localStudiedAtNight = true;
+
+      const subject = document.getElementById("subject-input").value.trim() || "مذاكرة عامة";
+      userProfile.currentSubject = subject;
+      updateTimerButtonsUI();
+
+      if (isStudyingActive()) {
+        userProfile.isStudying = true;
+        userProfile.studyingSince = now;
+        userProfile.lastHeartbeat = now;
+
+        await patchUserDoc({
+          isStudying: true,
+          studyingSince: now,
+          lastHeartbeat: now,
+          currentSubject: subject,
+          todayDate: userProfile.todayDate,
+          todaySeconds: userProfile.todaySeconds,
+          weekId: userProfile.weekId,
+          weekSeconds: userProfile.weekSeconds
+        });
+
+        if (heartbeatInterval) clearInterval(heartbeatInterval);
+        heartbeatInterval = setInterval(sendHeartbeat, HEARTBEAT_MS);
+      }
+    }
+
+    async function sendHeartbeat() {
+      if (!isStudyingActive()) return;
+      const now = Date.now();
+      userProfile.lastHeartbeat = now;
+      await patchUserDoc({ lastHeartbeat: now });
+    }
+
+    async function pauseTimer(silent = false) {
+      if (!isRunning) return;
+      const wasStudying = isStudyingActive();
+      const segSecs = getSegmentElapsedSecs();
+      const unsynced = getUnsyncedStudySecs();
+
+      isRunning = false;
+      segmentStartMs = null;
+      syncedStartMs = null;
+      if (heartbeatInterval) { clearInterval(heartbeatInterval); heartbeatInterval = null; }
+
+      if (wasStudying) {
+        sessionAccumulatedSecs += segSecs;
+        if (timerMode === "pomodoro") pomoRemainingSecs = Math.max(0, pomoRemainingSecs - segSecs);
+
+        applyDateRollover();
+        userProfile.todaySeconds += unsynced;
+        userProfile.weekSeconds += unsynced;
+        userProfile.totalSeconds += unsynced;
+        userProfile.xp += Math.floor(unsynced / 60) * 2;
+        userProfile.isStudying = false;
+        userProfile.studyingSince = null;
+        userProfile.lastHeartbeat = Date.now();
+
+        await patchUserDoc({
+          isStudying: false,
+          studyingSince: null,
+          lastHeartbeat: userProfile.lastHeartbeat,
+          todayDate: userProfile.todayDate,
+          todaySeconds: userProfile.todaySeconds,
+          weekId: userProfile.weekId,
+          weekSeconds: userProfile.weekSeconds,
+          totalSeconds: userProfile.totalSeconds,
+          xp: userProfile.xp
+        });
+      } else if (timerMode === "pomodoro" && pomoPhase === "break") {
+        pomoRemainingSecs = Math.max(0, pomoRemainingSecs - segSecs);
+      }
+
+      updateTimerButtonsUI();
+      if (!silent) showToast("تم إيقاف المؤقت وحفظ وقتك", "info");
+    }
+
+    async function finishAndSaveSession(isCompletedPomo = false) {
+      if (isRunning) await pauseTimer(true);
+      const dur = sessionAccumulatedSecs;
+      if (dur < 5) {
+        sessionAccumulatedSecs = 0;
+        resetPomoPhase();
+        updateTimerButtonsUI();
+        showToast("الجلسة قصيرة جداً (أقل من 5 ثواني)", "info");
+        return;
+      }
+
+      const subject = document.getElementById("subject-input").value.trim() || "مذاكرة عامة";
+      sessionAccumulatedSecs = 0;
+      resetPomoPhase();
+      updateTimerButtonsUI();
+
+      if (isCompletedPomo) localPomoCount += 1;
+
+      const sessionObj = {
+        subject,
+        durationSeconds: dur,
+        mode: timerMode,
+        endedAt: Date.now()
+      };
+
+      if (isDemoMode) {
+        userSessions.unshift(sessionObj);
+        renderSessionsList();
+      } else if (db && currentUser) {
+        try {
+          await addDoc(collection(db, "users", currentUser.uid, "sessions"), sessionObj);
+        } catch (err) {}
+      }
+
+      playChime();
+      checkGamification();
+      showToast(`عاش! تم حفظ جلسة "${subject}" (${formatHMS(dur)}) 🎉`, "success");
+    }
+
+    function resetPomoPhase() {
+      pomoRemainingSecs = (pomoPhase === "work" ? pomoWorkMins : pomoBreakMins) * 60;
+    }
+
+    async function onPomoComplete() {
+      playChime();
+      if (pomoPhase === "work") {
+        await finishAndSaveSession(true);
+        pomoPhase = "break";
+        resetPomoPhase();
+        updatePomoUI();
+        showToast("انتهت جلسة البومودورو! خد استراحة ☕", "success");
+      } else {
+        await pauseTimer(true);
+        pomoPhase = "work";
+        resetPomoPhase();
+        updatePomoUI();
+        showToast("انتهت الاستراحة! يلا نرجع للتركيز 💪", "info");
+      }
+    }
+
+    // Safely accumulate on pagehide
+    window.addEventListener("pagehide", () => {
+      if (isStudyingActive()) pauseTimer(true);
+    });
+
+    // =========================================================================
+    // 8. LIVE LEADERBOARD (WITH TOP 3 PODIUM & STALE GUARD)
+    // =========================================================================
+    function getLiveUsersList() {
+      const now = Date.now();
+      const todayKey = getTodayKey();
+      const weekKey = getWeekKey();
+      const unsyncedMe = getUnsyncedStudySecs();
+
+      const map = new Map();
+      allUsers.forEach((u) => {
+        if (u.uid === userProfile.uid) return;
+        const isFreshLive = Boolean(u.isStudying && u.studyingSince && u.lastHeartbeat && (now - u.lastHeartbeat) < STALE_GUARD_MS);
+        const liveDelta = isFreshLive ? Math.max(0, Math.floor((now - u.studyingSince) / 1000)) : 0;
+        map.set(u.uid, {
+          uid: u.uid,
+          name: u.name || "طالب",
+          photoURL: u.photoURL || "",
+          currentSubject: u.currentSubject || "مذاكرة",
+          currentRoomId: u.currentRoomId || null,
+          isLive: isFreshLive,
+          todaySecs: (u.todayDate === todayKey ? (u.todaySeconds || 0) : 0) + liveDelta,
+          weekSecs: (u.weekId === weekKey ? (u.weekSeconds || 0) : 0) + liveDelta,
+          totalSecs: (u.totalSeconds || 0) + liveDelta
+        });
+      });
+
+      // Current user live entry
+      map.set(userProfile.uid, {
+        uid: userProfile.uid,
+        name: userProfile.name,
+        photoURL: userProfile.photoURL,
+        currentSubject: document.getElementById("subject-input").value.trim() || "مذاكرة عامة",
+        currentRoomId: activeRoomId,
+        isLive: isStudyingActive(),
+        todaySecs: userProfile.todaySeconds + unsyncedMe,
+        weekSecs: userProfile.weekSeconds + unsyncedMe,
+        totalSecs: userProfile.totalSeconds + unsyncedMe
+      });
+
+      return Array.from(map.values());
+    }
+
+    function renderLeaderboard() {
+      let users = getLiveUsersList();
+      const liveCount = users.filter((u) => u.isLive).length;
+      document.getElementById("header-live-count").textContent = liveCount;
+      document.getElementById("lb-active-studiers-count").textContent = liveCount;
+
+      // Global rank check
+      const globalRanked = [...users].map((u) => ({
+        ...u,
+        score: lbFilter === "today" ? u.todaySecs : (lbFilter === "week" ? u.weekSecs : u.totalSecs)
+      })).sort((a, b) => b.score - a.score || (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0));
+
+      const myGlobalRank = globalRanked.findIndex((u) => u.uid === userProfile.uid) + 1;
+      if (myGlobalRank > 0) {
+        document.getElementById("stat-rank-mini").textContent = `الترتيب #${myGlobalRank}`;
+        if (previousRank !== null && myGlobalRank < previousRank && userProfile.todaySeconds > 0) {
+          showToast(`🔥 عاش يا بطل! تقدمت للمركز #${myGlobalRank} في المتصدرين!`, "amber");
+        }
+        previousRank = myGlobalRank;
+      }
+
+      // Render Top 3 Podium
+      const podiumEl = document.getElementById("podium-grid");
+      const top3 = globalRanked.slice(0, 3);
+      if (top3.length === 0) {
+        podiumEl.innerHTML = `<div class="col-span-3 text-center py-6 text-sm text-slate-400">ابدأ المذاكرة لتتصدر المنصة! 🚀</div>`;
+      } else {
+        const order = [top3[1], top3[0], top3[2]].filter(Boolean);
+        podiumEl.innerHTML = order.map((u) => {
+          const rank = globalRanked.findIndex((x) => x.uid === u.uid) + 1;
+          const medal = rank === 1 ? "🥇" : (rank === 2 ? "🥈" : "🥉");
+          const ringColor = rank === 1 ? "border-amber-400/60 bg-amber-500/10 sm:-translate-y-2" : (rank === 2 ? "border-slate-300/60 dark:border-slate-600" : "border-orange-400/50");
+          return `
+            <div class="rounded-2xl p-4 border ${ringColor} bg-white/80 dark:bg-navy-800/70 text-center flex flex-col items-center gap-2 transition-all">
+              <span class="text-2xl">${medal}</span>
+              <div class="relative">
+                ${renderAvatarHTML(u.photoURL, u.name, "w-14 h-14 text-lg")}
+                ${u.isLive ? `<span class="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-navy-900 animate-pulse"></span>` : ""}
+              </div>
+              <p class="text-sm font-extrabold truncate max-w-full">${escapeHtml(u.name)}</p>
+              <p class="font-mono tabular-nums text-base font-extrabold ${u.isLive ? "text-emerald-600 dark:text-emerald-400" : "text-indigo-600 dark:text-indigo-400"}" dir="ltr">${formatHMS(u.score)}</p>
+              ${u.isLive ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">بيذاكر: ${escapeHtml(u.currentSubject)}</span>` : `<span class="text-[10px] text-slate-400">غير متصل الآن</span>`}
+            </div>
+          `;
+        }).join("");
+      }
+
+      // Filter list by Scope & Search
+      let filtered = globalRanked;
+      if (lbScope === "room") {
+        if (!activeRoomId) {
+          document.getElementById("leaderboard-list").innerHTML = `<div class="text-center py-8 text-xs sm:text-sm text-slate-400">أنت مش في غرفة حالياً. انضم لغرفة من تبويب "غرف المذاكرة" 🏠</div>`;
+          return;
+        }
+        filtered = filtered.filter((u) => u.currentRoomId === activeRoomId);
+      }
+      if (lbSearch) {
+        filtered = filtered.filter((u) => u.name.toLowerCase().includes(lbSearch));
+      }
+
+      const listEl = document.getElementById("leaderboard-list");
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="text-center py-8 text-xs sm:text-sm text-slate-400">لا توجد نتائج مطابقة</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((u, idx) => {
+        const rank = idx + 1;
+        const isMe = u.uid === userProfile.uid;
+        return `
+          <div class="flex items-center justify-between gap-3 p-3 rounded-2xl border ${isMe ? "border-indigo-500/60 bg-indigo-500/10" : "border-slate-200/70 dark:border-slate-700/60 bg-slate-50/70 dark:bg-slate-800/40"}">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="w-7 text-center font-mono text-xs font-extrabold text-slate-400">#${rank}</span>
+              <div class="relative shrink-0">
+                ${renderAvatarHTML(u.photoURL, u.name, "w-10 h-10 text-sm")}
+                ${u.isLive ? `<span class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-navy-900 animate-pulse"></span>` : ""}
+              </div>
+              <div class="min-w-0">
+                <p class="text-sm font-extrabold truncate">${escapeHtml(u.name)} ${isMe ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 mr-1">أنت</span>` : ""}</p>
+                ${u.isLive ? `<p class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 truncate">● بيذاكر الآن • ${escapeHtml(u.currentSubject)}</p>` : `<p class="text-[11px] text-slate-400">متوقف حالياً</p>`}
+              </div>
+            </div>
+            <p class="font-mono tabular-nums text-sm sm:text-base font-extrabold shrink-0 ${u.isLive ? "text-emerald-600 dark:text-emerald-400" : "text-slate-700 dark:text-slate-200"}" dir="ltr">${formatHMS(u.score)}</p>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // 9. LIVE STUDY ROOMS
+    // =========================================================================
+    function getAllRooms() {
+      return [...DEFAULT_ROOMS, ...customRooms];
+    }
+
+    function renderRoomsLobby() {
+      const rooms = getAllRooms();
+      document.getElementById("nav-rooms-count").textContent = rooms.length;
+      const users = getLiveUsersList();
+      const grid = document.getElementById("rooms-grid");
+
+      grid.innerHTML = rooms.map((r) => {
+        const members = users.filter((u) => u.currentRoomId === r.id);
+        const liveMembers = members.filter((m) => m.isLive).length;
+        const isCurrent = activeRoomId === r.id;
+
+        return `
+          <div class="rounded-3xl bg-white dark:bg-navy-900 border ${isCurrent ? "border-emerald-500/60 ring-2 ring-emerald-500/20" : "border-slate-200/80 dark:border-slate-800"} p-5 shadow-sm flex flex-col justify-between gap-4">
+            <div>
+              <div class="flex items-center gap-3 mb-3">
+                <div class="w-11 h-11 rounded-2xl bg-indigo-500/10 flex items-center justify-center text-2xl">${escapeHtml(r.emoji || "📚")}</div>
+                <div class="min-w-0">
+                  <h3 class="text-sm sm:text-base font-extrabold truncate">${escapeHtml(r.name)}</h3>
+                  <p class="text-[11px] text-slate-400 font-semibold">${escapeHtml(r.subject || "عام")}</p>
+                </div>
+              </div>
+              <div class="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>${liveMembers} بيذاكروا لايف</span>
+                <span class="font-mono text-[11px]">${escapeHtml(r.code || "PUBLIC")}</span>
+              </div>
+            </div>
+            <button data-join-room="${r.id}" class="join-room-btn w-full py-2.5 rounded-2xl text-xs font-extrabold transition-all ${isCurrent ? "bg-emerald-600 text-white" : "bg-indigo-500/10 hover:bg-indigo-600 text-indigo-600 dark:text-indigo-300 hover:text-white"}">
+              ${isCurrent ? "دخول غرفتك الحالية 🚪" : "انضمام للغرفة 🚀"}
+            </button>
+          </div>
+        `;
+      }).join("");
+
+      grid.querySelectorAll(".join-room-btn").forEach((b) => b.addEventListener("click", () => enterRoom(b.dataset.joinRoom)));
+    }
+
+    async function enterRoom(roomId) {
+      const room = getAllRooms().find((r) => r.id === roomId);
+      if (!room) return;
+
+      activeRoomId = roomId;
+      userProfile.currentRoomId = roomId;
+      localJoinedRoom = true;
+      await patchUserDoc({ currentRoomId: roomId });
+
+      document.getElementById("inside-room-emoji").textContent = room.emoji || "📚";
+      document.getElementById("inside-room-name").textContent = room.name;
+      document.getElementById("inside-room-code").textContent = room.code || "PUBLIC";
+
+      document.getElementById("rooms-lobby-section").classList.add("hidden");
+      document.getElementById("room-inside-section").classList.remove("hidden");
+
+      roomMessages = [{ name: "النظام", text: `أهلاً بك في ${room.name}! بالتوفيق في المذاكرة 🚀`, type: "chat", createdAt: Date.now() }];
+      subscribeRoomMessages(roomId);
+      renderInsideRoomMembers();
+      renderRoomMessages();
+      checkGamification();
+    }
+
+    function subscribeRoomMessages(roomId) {
+      if (unsubRoomMsgs) { unsubRoomMsgs(); unsubRoomMsgs = null; }
+      if (isDemoMode || !db) return;
+
+      let initialLoad = true;
+      unsubRoomMsgs = onSnapshot(collection(db, "rooms", roomId, "messages"), (snap) => {
+        const msgs = [];
+        snap.forEach((d) => msgs.push({ id: d.id, ...d.data() }));
+        msgs.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        if (!initialLoad && msgs.length > roomMessages.length) {
+          const latest = msgs[msgs.length - 1];
+          if (latest.type === "cheer" && latest.uid !== userProfile.uid) {
+            spawnCheerBubble(latest.name, latest.text);
+          }
+        }
+        initialLoad = false;
+        if (msgs.length > 0) {
+          roomMessages = msgs.slice(-40);
+          renderRoomMessages();
+        }
+      }, () => {});
+    }
+
+    async function leaveRoom() {
+      activeRoomId = null;
+      userProfile.currentRoomId = null;
+      if (unsubRoomMsgs) { unsubRoomMsgs(); unsubRoomMsgs = null; }
+      await patchUserDoc({ currentRoomId: null });
+      document.getElementById("room-inside-section").classList.add("hidden");
+      document.getElementById("rooms-lobby-section").classList.remove("hidden");
+      renderRoomsLobby();
+    }
+
+    function renderInsideRoomMembers() {
+      if (!activeRoomId) return;
+      const members = getLiveUsersList().filter((u) => u.currentRoomId === activeRoomId);
+      document.getElementById("inside-room-member-count").textContent = members.length;
+
+      document.getElementById("room-members-grid").innerHTML = members.map((m) => `
+        <div class="rounded-2xl bg-white dark:bg-navy-900 border ${m.uid === userProfile.uid ? "border-indigo-500/60" : "border-slate-200/80 dark:border-slate-800"} p-4 shadow-sm flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="relative shrink-0">
+              ${renderAvatarHTML(m.photoURL, m.name, "w-11 h-11 text-base")}
+              <span class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ${m.isLive ? "bg-emerald-500 animate-pulse" : "bg-amber-400"} ring-2 ring-white dark:ring-navy-900"></span>
+            </div>
+            <div class="min-w-0">
+              <p class="text-sm font-extrabold truncate">${escapeHtml(m.name)}</p>
+              <p class="text-[11px] font-bold ${m.isLive ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"} truncate">${m.isLive ? `بيذاكر: ${escapeHtml(m.currentSubject)}` : "استراحة"}</p>
+            </div>
+          </div>
+          <p class="font-mono tabular-nums text-sm font-extrabold ${m.isLive ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"}" dir="ltr">${formatHMS(m.todaySecs)}</p>
+        </div>
+      `).join("");
+    }
+
+    function renderRoomMessages() {
+      const box = document.getElementById("room-chat-messages");
+      box.innerHTML = roomMessages.map((m) => `
+        <div class="p-2.5 rounded-xl ${m.uid === userProfile.uid ? "bg-indigo-500/15" : "bg-slate-100 dark:bg-slate-800/70"}">
+          <span class="font-extrabold text-indigo-600 dark:text-indigo-400">${escapeHtml(m.name)}: </span>
+          <span>${escapeHtml(m.text)}</span>
+        </div>
+      `).join("");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendRoomMessage(text, type = "chat") {
+      if (!activeRoomId || !text) return;
+      const msg = {
+        uid: userProfile.uid,
+        name: userProfile.name,
+        photoURL: userProfile.photoURL || "",
+        text,
+        type,
+        createdAt: Date.now()
+      };
+      if (type === "cheer") spawnCheerBubble(userProfile.name, text);
+      if (isDemoMode) {
+        roomMessages.push(msg);
+        renderRoomMessages();
+      } else if (db) {
+        try {
+          await addDoc(collection(db, "rooms", activeRoomId, "messages"), msg);
+        } catch (err) {}
+      }
+    }
+
+    // =========================================================================
+    // 10. CHALLENGES, BADGES & XP
+    // =========================================================================
+    function getLevelInfo(xp) {
+      let cur = LEVELS[0], next = LEVELS[1];
+      for (let i = 0; i < LEVELS.length; i++) {
+        if (xp >= LEVELS[i].minXP) { cur = LEVELS[i]; next = LEVELS[i + 1] || null; }
+      }
+      const pct = next ? Math.min(100, Math.round(((xp - cur.minXP) / (next.minXP - cur.minXP)) * 100)) : 100;
+      return { cur, next, pct };
+    }
+
+    function getGamificationCtx() {
+      const u = getUnsyncedStudySecs();
+      return {
+        todaySecs: userProfile.todaySeconds + u,
+        weekSecs: userProfile.weekSeconds + u,
+        totalSecs: userProfile.totalSeconds + u,
+        sessionCount: userSessions.length,
+        pomoCount: localPomoCount,
+        joinedRoom: localJoinedRoom || Boolean(activeRoomId),
+        studiedAtNight: localStudiedAtNight,
+        xp: userProfile.xp
+      };
+    }
+
+    function checkGamification() {
+      const ctx = getGamificationCtx();
+      let unlockedNew = false;
+      BADGES_DEF.forEach((b) => {
+        if (!userProfile.unlockedBadges.includes(b.id) && b.check(ctx)) {
+          userProfile.unlockedBadges.push(b.id);
+          unlockedNew = true;
+          showToast(`🏅 وسام جديد: ${b.icon} ${b.title}!`, "amber");
+          launchConfetti();
+        }
+      });
+      if (unlockedNew) patchUserDoc({ unlockedBadges: userProfile.unlockedBadges });
+
+      let claimable = false;
+      CHALLENGES_DEF.forEach((c) => {
+        const p = c.getProg(ctx);
+        if (p.cur >= p.tgt && !userProfile.claimedChallenges[c.id]) claimable = true;
+      });
+      document.getElementById("nav-claimable-dot").classList.toggle("hidden", !claimable);
+      renderGamificationUI();
+    }
+
+    async function claimChallenge(id) {
+      const ch = CHALLENGES_DEF.find((c) => c.id === id);
+      if (!ch || userProfile.claimedChallenges[id]) return;
+      userProfile.claimedChallenges[id] = true;
+      userProfile.xp += ch.xp;
+      await patchUserDoc({ claimedChallenges: userProfile.claimedChallenges, xp: userProfile.xp });
+      playChime();
+      launchConfetti();
+      showToast(`🎉 استلمت +${ch.xp} XP من "${ch.title}"!`, "success");
+      checkGamification();
+    }
+
+    function renderGamificationUI() {
+      const { cur, next, pct } = getLevelInfo(userProfile.xp);
+      document.getElementById("header-level-badge").textContent = `Lv.${cur.level}`;
+      document.getElementById("header-level-title").textContent = cur.title;
+      document.getElementById("header-xp-text").textContent = `${userProfile.xp} XP`;
+      document.getElementById("header-xp-bar").style.width = `${pct}%`;
+
+      document.getElementById("challenges-level-num").textContent = cur.level;
+      document.getElementById("challenges-level-title").textContent = cur.title;
+      document.getElementById("challenges-total-xp").textContent = `${userProfile.xp} XP`;
+      document.getElementById("challenges-xp-bar").style.width = `${pct}%`;
+      document.getElementById("challenges-xp-progress-label").textContent = next ? `${userProfile.xp} / ${next.minXP} XP` : "الحد الأقصى 👑";
+
+      const ctx = getGamificationCtx();
+      const chEl = document.getElementById("challenges-list");
+      chEl.innerHTML = CHALLENGES_DEF.map((c) => {
+        const p = c.getProg(ctx);
+        const pctVal = Math.min(100, Math.round((p.cur / Math.max(1, p.tgt)) * 100));
+        const done = p.cur >= p.tgt;
+        const claimed = Boolean(userProfile.claimedChallenges[c.id]);
+        return `
+          <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 flex flex-col justify-between gap-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-indigo-500/10 flex items-center justify-center text-xl">${c.icon}</div>
+                <div>
+                  <h4 class="text-sm font-extrabold">${c.title}</h4>
+                  <p class="text-xs text-slate-500 dark:text-slate-400">${c.desc}</p>
+                </div>
+              </div>
+              <span class="font-mono text-xs font-extrabold px-2 py-1 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">+${c.xp} XP</span>
+            </div>
+            <div>
+              <div class="flex justify-between text-[11px] font-bold mb-1 text-slate-500"><span>${Math.min(p.cur, p.tgt)} / ${p.tgt} ${p.unit}</span><span>${pctVal}%</span></div>
+              <div class="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div class="h-full rounded-full ${done ? "bg-emerald-500" : "bg-indigo-500"}" style="width:${pctVal}%"></div></div>
+            </div>
+            ${claimed ? `<div class="text-center py-2 rounded-xl text-xs font-extrabold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">✓ تم الاستلام</div>`
+              : done ? `<button data-claim="${c.id}" class="claim-btn w-full py-2 rounded-xl text-xs font-extrabold text-slate-950 bg-gradient-to-r from-amber-400 to-yellow-300">🎁 استلام +${c.xp} XP</button>`
+              : `<div class="text-center py-1.5 text-[11px] font-bold text-slate-400">قيد التقدم...</div>`}
+          </div>
+        `;
+      }).join("");
+      chEl.querySelectorAll(".claim-btn").forEach((b) => b.addEventListener("click", () => claimChallenge(b.dataset.claim)));
+
+      document.getElementById("badges-unlocked-count").textContent = `${userProfile.unlockedBadges.length} / ${BADGES_DEF.length}`;
+      document.getElementById("badges-grid").innerHTML = BADGES_DEF.map((b) => {
+        const ok = userProfile.unlockedBadges.includes(b.id);
+        return `
+          <div class="p-4 rounded-2xl border text-center ${ok ? "bg-indigo-500/10 border-indigo-500/40" : "bg-slate-50 dark:bg-slate-800/30 border-slate-200/60 dark:border-slate-800 opacity-55 grayscale"}">
+            <div class="text-3xl mb-2">${b.icon}</div>
+            <h4 class="text-xs sm:text-sm font-extrabold">${b.title}</h4>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">${b.desc}</p>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // 11. UI RENDER LOOP
+    // =========================================================================
+    function startMainLoop() {
+      renderProfileUI();
+      renderRoomsLobby();
+      renderSessionsList();
+      checkGamification();
+      updateTimerDisplayUI();
+      updateStatsUI();
+      renderLeaderboard();
+
+      if (uiInterval) clearInterval(uiInterval);
+      uiInterval = setInterval(() => {
+        updateTimerDisplayUI();
+        updateStatsUI();
+        renderLeaderboard();
+        if (activeRoomId) renderInsideRoomMembers();
+      }, 1000);
+    }
+
+    function renderProfileUI() {
+      document.getElementById("header-user-name").textContent = userProfile.name;
+      const headerAvatar = document.getElementById("header-user-avatar-wrap");
+      if (headerAvatar) headerAvatar.innerHTML = renderAvatarHTML(userProfile.photoURL, userProfile.name, "w-7 h-7 text-xs");
+      document.getElementById("modal-display-name").textContent = userProfile.name;
+      document.getElementById("modal-email").textContent = currentUser?.email || "وضع تجريبي";
+      document.getElementById("modal-avatar-wrap").innerHTML = renderAvatarHTML(userProfile.photoURL, userProfile.name, "w-12 h-12 text-lg");
+    }
+
+    function updateTimerDisplayUI() {
+      const display = document.getElementById("timer-display");
+      const mini = document.getElementById("room-mini-timer");
+      const ring = document.getElementById("timer-progress-ring");
+      const sub = document.getElementById("timer-ring-subtitle");
+      const seg = getSegmentElapsedSecs();
+      let text = "00:00:00";
+
+      if (timerMode === "open") {
+        text = formatHMS(sessionAccumulatedSecs + seg);
+        const todayTot = userProfile.todaySeconds + getUnsyncedStudySecs();
+        const goalSecs = Math.max(60, (userProfile.dailyGoalMinutes || 120) * 60);
+        const pct = Math.min(100, Math.round((todayTot / goalSecs) * 100));
+        ring.style.strokeDashoffset = RING_CIRCUMFERENCE * (1 - pct / 100);
+        ring.style.stroke = isRunning ? "#10b981" : "#6366f1";
+        sub.textContent = `تقدم الهدف اليومي: ${pct}%`;
+      } else {
+        const rem = Math.max(0, pomoRemainingSecs - seg);
+        text = formatHMS(rem);
+        const tot = (pomoPhase === "work" ? pomoWorkMins : pomoBreakMins) * 60;
+        const prog = Math.min(1, Math.max(0, (tot - rem) / tot));
+        ring.style.strokeDashoffset = RING_CIRCUMFERENCE * (1 - prog);
+        ring.style.stroke = pomoPhase === "break" ? "#f59e0b" : (isRunning ? "#10b981" : "#6366f1");
+        sub.textContent = pomoPhase === "work" ? `بومودورو (${pomoWorkMins} دقيقة)` : `استراحة (${pomoBreakMins} دقيقة)`;
+        if (isRunning && rem <= 0) onPomoComplete();
+      }
+      display.textContent = text;
+      mini.textContent = text;
+    }
+
+    function updateTimerButtonsUI() {
+      const btn = document.getElementById("start-pause-btn");
+      const icon = document.getElementById("start-pause-icon");
+      const lbl = document.getElementById("start-pause-label");
+      const mini = document.getElementById("room-mini-start-pause-btn");
+      const fin = document.getElementById("finish-session-btn");
+      const card = document.getElementById("timer-card");
+      const badge = document.getElementById("timer-status-badge");
+      const dot = document.getElementById("timer-status-dot");
+      const st = document.getElementById("timer-status-text");
+
+      if (isRunning) {
+        icon.textContent = "⏸"; lbl.textContent = "إيقاف مؤقت"; mini.textContent = "⏸ إيقاف";
+        btn.className = "w-full py-3.5 px-6 rounded-2xl font-extrabold text-base text-white bg-gradient-to-r from-amber-500 to-orange-500 shadow-lg flex items-center justify-center gap-2";
+        if (isStudyingActive()) {
+          card.classList.add("studying-glow", "border-emerald-500/40");
+          badge.className = "mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
+          dot.className = "w-2 h-2 rounded-full bg-emerald-500 animate-ping"; st.textContent = "بيذاكر الآن لايف";
+        } else {
+          card.classList.remove("studying-glow", "border-emerald-500/40");
+          badge.className = "mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400";
+          dot.className = "w-2 h-2 rounded-full bg-amber-500"; st.textContent = "وقت استراحة ☕";
+        }
+      } else {
+        icon.textContent = "▶"; lbl.textContent = sessionAccumulatedSecs > 0 ? "استئناف المذاكرة" : "ابدأ المذاكرة"; mini.textContent = "▶ ابدأ";
+        btn.className = "w-full py-3.5 px-6 rounded-2xl font-extrabold text-base text-white bg-gradient-to-r from-indigo-600 to-violet-600 shadow-lg flex items-center justify-center gap-2";
+        card.classList.remove("studying-glow", "border-emerald-500/40");
+        badge.className = "mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-500";
+        dot.className = "w-2 h-2 rounded-full bg-slate-400"; st.textContent = sessionAccumulatedSecs > 0 ? "متوقف مؤقتاً" : "جاهز للمذاكرة";
+      }
+
+      const canFin = isRunning || sessionAccumulatedSecs > 0;
+      fin.disabled = !canFin;
+      fin.className = canFin
+        ? "w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center gap-2 cursor-pointer"
+        : "w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700 cursor-not-allowed flex items-center justify-center gap-2";
+    }
+
+    function updatePomoUI() {
+      const b = document.getElementById("pomo-phase-badge");
+      b.textContent = pomoPhase === "work" ? "وقت المذاكرة 🎯" : "وقت الراحة ☕";
+      b.className = pomoPhase === "work"
+        ? "px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400"
+        : "px-3 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400";
+      updateTimerDisplayUI();
+    }
+
+    function updateStatsUI() {
+      const u = getUnsyncedStudySecs();
+      const t = userProfile.todaySeconds + u;
+      const w = userProfile.weekSeconds + u;
+      const tot = userProfile.totalSeconds + u;
+      const goal = userProfile.dailyGoalMinutes || 120;
+      const pct = Math.min(100, Math.round((t / (goal * 60)) * 100));
+
+      document.getElementById("timer-today-mini").textContent = formatHMS(t);
+      document.getElementById("stat-today").textContent = formatHMS(t);
+      document.getElementById("stat-week").textContent = formatHMS(w);
+      document.getElementById("stat-total").textContent = formatHMS(tot);
+      document.getElementById("stat-goal-pct").textContent = `${pct}%`;
+      document.getElementById("stat-goal-bar").style.width = `${pct}%`;
+      document.getElementById("stat-goal-text").textContent = `${Math.floor(t / 60)} / ${goal} دقيقة`;
+    }
+
+    function renderSessionsList() {
+      const el = document.getElementById("sessions-list");
+      document.getElementById("sessions-count-badge").textContent = `${userSessions.length} جلسة`;
+      if (userSessions.length === 0) {
+        el.innerHTML = `<div class="text-center py-6 text-xs text-slate-400">لسه مفيش جلسات محفوظة. ابدأ أول جلسة دلوقتي! 🚀</div>`;
+        return;
+      }
+      el.innerHTML = userSessions.slice(0, 15).map((s) => {
+        const d = new Date(s.endedAt || Date.now());
+        return `
+          <div class="flex items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/50">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="text-base">${s.mode === "pomodoro" ? "🍅" : "⏱️"}</span>
+              <div class="min-w-0">
+                <p class="text-xs sm:text-sm font-bold truncate">${escapeHtml(s.subject)}</p>
+                <p class="text-[10px] text-slate-400">${d.toLocaleDateString("ar-EG", { month: "short", day: "numeric" })} • ${d.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })}</p>
+              </div>
+            </div>
+            <span class="font-mono tabular-nums text-xs font-extrabold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-xl" dir="ltr">${formatHMS(s.durationSeconds)}</span>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // 12. EVENT LISTENERS
+    // =========================================================================
+    function switchTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll(".app-view").forEach((v) => v.classList.add("hidden"));
+      document.getElementById(`view-${tab}`).classList.remove("hidden");
+      document.querySelectorAll(".nav-tab-btn").forEach((b) => {
+        b.className = b.dataset.tab === tab
+          ? "nav-tab-btn shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all bg-indigo-600 text-white shadow-md shadow-indigo-500/20"
+          : "nav-tab-btn shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800";
+      });
+      if (tab === "leaderboard") renderLeaderboard();
+      if (tab === "rooms") renderRoomsLobby();
+      if (tab === "challenges") checkGamification();
+    }
+
+    document.querySelectorAll(".nav-tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+    document.getElementById("brand-logo-btn").addEventListener("click", () => switchTab("timer"));
+    document.getElementById("header-xp-btn").addEventListener("click", () => switchTab("challenges"));
+    document.getElementById("theme-toggle-btn").addEventListener("click", () => document.documentElement.classList.toggle("dark"));
+
+    // Auth Events
+    document.getElementById("google-signin-btn").addEventListener("click", handleGoogleSignIn);
+    document.getElementById("demo-mode-btn").addEventListener("click", enterDemoMode);
+    document.getElementById("guide-start-demo-btn").addEventListener("click", enterDemoMode);
+    document.getElementById("close-setup-guide-btn").addEventListener("click", () => document.getElementById("setup-guide-modal").classList.replace("flex", "hidden"));
+    document.getElementById("guide-close-btn").addEventListener("click", () => document.getElementById("setup-guide-modal").classList.replace("flex", "hidden"));
+
+    // Timer Events
+    document.getElementById("start-pause-btn").addEventListener("click", () => isRunning ? pauseTimer() : startTimer());
+    document.getElementById("room-mini-start-pause-btn").addEventListener("click", () => isRunning ? pauseTimer() : startTimer());
+    document.getElementById("finish-session-btn").addEventListener("click", () => finishAndSaveSession(false));
+
+    document.getElementById("mode-open-btn").addEventListener("click", async () => {
+      if (timerMode === "open") return;
+      if (isRunning) await pauseTimer(true);
+      timerMode = "open";
+      document.getElementById("pomodoro-controls").classList.add("hidden");
+      document.getElementById("mode-open-btn").className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm";
+      document.getElementById("mode-pomodoro-btn").className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400";
+      updateTimerDisplayUI();
+    });
+
+    document.getElementById("mode-pomodoro-btn").addEventListener("click", async () => {
+      if (timerMode === "pomodoro") return;
+      if (isRunning) await pauseTimer(true);
+      timerMode = "pomodoro"; pomoPhase = "work"; resetPomoPhase();
+      document.getElementById("pomodoro-controls").classList.remove("hidden");
+      document.getElementById("mode-pomodoro-btn").className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm";
+      document.getElementById("mode-open-btn").className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400";
+      updatePomoUI();
+    });
+
+    document.querySelectorAll(".pomo-preset-btn").forEach((b) => b.addEventListener("click", async () => {
+      if (isRunning) await pauseTimer(true);
+      pomoWorkMins = parseInt(b.dataset.work, 10); pomoBreakMins = parseInt(b.dataset.break, 10);
+      pomoPhase = "work"; resetPomoPhase();
+      document.querySelectorAll(".pomo-preset-btn").forEach((x) => x.className = "pomo-preset-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700");
+      b.className = "pomo-preset-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white shadow-sm";
+      updatePomoUI();
+    }));
+
+    document.getElementById("apply-custom-pomo-btn").addEventListener("click", async () => {
+      const v = parseInt(document.getElementById("custom-pomo-work").value, 10);
+      if (!v || v < 1 || v > 180) return showToast("أدخل دقائق بين 1 و 180", "error");
+      if (isRunning) await pauseTimer(true);
+      pomoWorkMins = v; pomoBreakMins = Math.max(5, Math.round(v / 5)); pomoPhase = "work"; resetPomoPhase();
+      updatePomoUI();
+      showToast(`تم ضبط البومودورو على ${v} دقيقة`, "success");
+    });
+
+    document.getElementById("pomo-skip-phase-btn").addEventListener("click", async () => {
+      if (isRunning) await pauseTimer(true);
+      pomoPhase = pomoPhase === "work" ? "break" : "work"; resetPomoPhase(); updatePomoUI();
+    });
+
+    document.querySelectorAll(".subject-chip").forEach((c) => c.addEventListener("click", () => {
+      const txt = c.textContent.replace(/^[^\s]+\s/, "").trim();
+      document.getElementById("subject-input").value = txt;
+      userProfile.currentSubject = txt;
+      if (isStudyingActive()) patchUserDoc({ currentSubject: txt });
+    }));
+
+    document.querySelectorAll(".sound-mode-btn").forEach((b) => b.addEventListener("click", () => setAmbientSound(b.dataset.sound)));
+    document.getElementById("sound-volume-slider").addEventListener("input", (e) => {
+      if (masterGain) masterGain.gain.value = (parseInt(e.target.value, 10) / 100) * 0.35;
+    });
+
+    // Leaderboard Controls
+    document.querySelectorAll(".lb-filter-btn").forEach((b) => b.addEventListener("click", () => {
+      lbFilter = b.dataset.filter;
+      document.querySelectorAll(".lb-filter-btn").forEach((x) => x.className = "lb-filter-btn px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400");
+      b.className = "lb-filter-btn px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-indigo-600 text-indigo-600 dark:text-white shadow-sm";
+      renderLeaderboard();
+    }));
+
+    document.querySelectorAll(".lb-scope-btn").forEach((b) => b.addEventListener("click", () => {
+      lbScope = b.dataset.scope;
+      document.querySelectorAll(".lb-scope-btn").forEach((x) => x.className = "lb-scope-btn px-3 py-1 rounded-lg text-xs font-bold text-slate-500 dark:text-slate-400");
+      b.className = "lb-scope-btn px-3 py-1 rounded-lg text-xs font-bold bg-white dark:bg-slate-700 text-indigo-600 dark:text-white shadow-sm";
+      renderLeaderboard();
+    }));
+
+    document.getElementById("lb-search-input").addEventListener("input", (e) => {
+      lbSearch = e.target.value.trim().toLowerCase();
+      renderLeaderboard();
+    });
+
+    // Rooms Controls
+    document.getElementById("leave-room-btn").addEventListener("click", leaveRoom);
+    document.querySelectorAll(".cheer-btn").forEach((b) => b.addEventListener("click", () => sendRoomMessage(b.dataset.cheer, "cheer")));
+    document.getElementById("silent-focus-toggle").addEventListener("change", (e) => {
+      document.getElementById("room-chat-panel").classList.toggle("hidden", e.target.checked);
+      document.getElementById("room-members-col").className = e.target.checked ? "lg:col-span-12" : "lg:col-span-8";
+    });
+
+    document.getElementById("copy-room-code-btn").addEventListener("click", () => {
+      const code = document.getElementById("inside-room-code").textContent;
+      const t = document.createElement("textarea"); t.value = code; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
+      showToast(`تم نسخ كود الغرفة: ${code} 📋`, "success");
+    });
+
+    document.getElementById("room-chat-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("room-chat-input");
+      const txt = inp.value.trim();
+      if (!txt) return;
+      inp.value = "";
+      sendRoomMessage(txt, "chat");
+    });
+
+    document.getElementById("quick-join-code-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const code = document.getElementById("quick-join-code-input").value.trim().toUpperCase();
+      const found = getAllRooms().find((r) => (r.code || "").toUpperCase() === code);
+      if (!found) return showToast("لم يتم العثور على غرفة بهذا الكود", "error");
+      document.getElementById("quick-join-code-input").value = "";
+      enterRoom(found.id);
+    });
+
+    document.getElementById("open-create-room-btn").addEventListener("click", () => document.getElementById("create-room-modal").classList.replace("hidden", "flex"));
+    document.getElementById("close-create-room-modal-btn").addEventListener("click", () => document.getElementById("create-room-modal").classList.replace("flex", "hidden"));
+    document.getElementById("create-room-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("new-room-name").value.trim();
+      const subject = document.getElementById("new-room-subject").value.trim();
+      const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const roomObj = { name, code, subject, emoji: "🔥", createdBy: userProfile.uid, createdByName: userProfile.name, createdAt: Date.now() };
+
+      let roomId = "room_" + Date.now();
+      if (isDemoMode) {
+        customRooms.push({ id: roomId, ...roomObj });
+      } else if (db) {
+        const docRef = await addDoc(collection(db, "rooms"), roomObj);
+        roomId = docRef.id;
+      }
+
+      document.getElementById("create-room-modal").classList.replace("flex", "hidden");
+      document.getElementById("create-room-form").reset();
+      renderRoomsLobby();
+      enterRoom(roomId);
+    });
+
+    // Profile Modal
+    document.getElementById("open-profile-btn").addEventListener("click", () => {
+      document.getElementById("profile-name-input").value = userProfile.name;
+      document.getElementById("profile-goal-input").value = userProfile.dailyGoalMinutes;
+      renderProfileUI();
+      document.getElementById("profile-modal").classList.replace("hidden", "flex");
+    });
+    document.getElementById("close-profile-modal-btn").addEventListener("click", () => document.getElementById("profile-modal").classList.replace("flex", "hidden"));
+    document.getElementById("profile-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      userProfile.name = document.getElementById("profile-name-input").value.trim() || "طالب";
+      userProfile.dailyGoalMinutes = Math.max(10, Math.min(960, parseInt(document.getElementById("profile-goal-input").value, 10) || 120));
+      await patchUserDoc({ name: userProfile.name, dailyGoalMinutes: userProfile.dailyGoalMinutes });
+      renderProfileUI();
+      updateStatsUI();
+      document.getElementById("profile-modal").classList.replace("flex", "hidden");
+      showToast("تم حفظ التعديلات ✨", "success");
+    });
+
+    document.getElementById("modal-switch-google-btn").addEventListener("click", () => {
+      document.getElementById("profile-modal").classList.replace("flex", "hidden");
+      handleGoogleSignIn();
+    });
+
+    document.getElementById("signout-btn").addEventListener("click", async () => {
+      if (isRunning) await pauseTimer(true);
+      document.getElementById("profile-modal").classList.replace("flex", "hidden");
+      isDemoMode = false;
+      if (auth && currentUser && currentUser.uid !== "demo_me") {
+        await signOut(auth);
+      }
+      document.getElementById("auth-screen").classList.remove("hidden");
+    });
+
+    // Boot
+    initApp();
+  </script>
+</body>
+</html>
