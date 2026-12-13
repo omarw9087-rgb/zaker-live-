@@ -550,7 +550,7 @@
                 <button id="mm-center-btn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-indigo-500/15 hover:bg-indigo-600 text-indigo-600 dark:text-indigo-400 hover:text-white transition-all">🎯 توسيط وملاءمة</button>
                 <span id="mm-zoom-label" class="px-2.5 py-1 rounded-xl text-[11px] font-mono font-bold bg-slate-100 dark:bg-navy-800 text-slate-500">100%</span>
               </div>
-              <p class="text-[11px] font-bold text-slate-400">اسحب الخريطة للتحريك ✋ • اضغط <strong>+</strong> على أي عقدة لإضافة فرع جديد 🌿</p>
+              <p class="text-[11px] font-bold text-slate-400">اسحب الخريطة للتحريك ✋ • اضغط <strong>+</strong> لإضافة فرع 🌿 • اضغط <strong>✏️</strong> أو نقرتين على الاسم للتعديل</p>
             </div>
 
             <!-- Interactive Pannable & Zoomable Mind Map Stage -->
@@ -718,7 +718,7 @@
             <input id="subtask-est-input" type="number" min="5" max="360" placeholder="مثلاً: 25" class="w-full px-3 py-3 rounded-2xl text-xs font-mono font-bold bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
           </div>
         </div>
-        <button type="submit" class="w-full py-3.5 rounded-2xl font-extrabold text-sm text-white bg-indigo-600 hover:bg-indigo-500 shadow-lg transition-all">إضافة الفرع ✨</button>
+        <button id="subtask-modal-submit-btn" type="submit" class="w-full py-3.5 rounded-2xl font-extrabold text-sm text-white bg-indigo-600 hover:bg-indigo-500 shadow-lg transition-all">إضافة الفرع ✨</button>
       </form>
     </div>
   </div>
@@ -979,6 +979,7 @@
     let tasksFilter = "all"; // "all" | "pending" | "completed" | "high"
     let tasksViewMode = "list"; // "list" | "mindmap"
     let pendingSubtaskParentId = null;
+    let editingTaskId = null;
     let collapsedTaskIds = new Set();
     let mmState = { x: 0, y: 0, scale: 1, dragging: false, startX: 0, startY: 0, origX: 0, origY: 0, bounds: null };
     let mmHasAutoCentered = false;
@@ -2103,12 +2104,14 @@
     }
 
     function openAddSubtaskModal(parentId = null) {
+      editingTaskId = null;
       pendingSubtaskParentId = parentId;
       const heading = document.getElementById("subtask-modal-heading");
       const parentLabel = document.getElementById("subtask-modal-parent-label");
       const titleInput = document.getElementById("subtask-title-input");
       const estInput = document.getElementById("subtask-est-input");
       const prioritySelect = document.getElementById("subtask-priority-select");
+      const submitBtn = document.getElementById("subtask-modal-submit-btn");
 
       if (parentId) {
         const meta = findTaskMeta(getUserTasks(), parentId);
@@ -2123,8 +2126,59 @@
       if (titleInput) titleInput.value = "";
       if (estInput) estInput.value = "";
       if (prioritySelect) prioritySelect.value = "medium";
+      if (submitBtn) submitBtn.textContent = "إضافة الفرع ✨";
       openModal("add-subtask-modal");
       setTimeout(() => titleInput?.focus(), 60);
+    }
+
+    function openEditTaskModal(taskId) {
+      const meta = findTaskMeta(getUserTasks(), taskId);
+      if (!meta) return;
+
+      editingTaskId = taskId;
+      pendingSubtaskParentId = null;
+
+      const heading = document.getElementById("subtask-modal-heading");
+      const parentLabel = document.getElementById("subtask-modal-parent-label");
+      const titleInput = document.getElementById("subtask-title-input");
+      const estInput = document.getElementById("subtask-est-input");
+      const prioritySelect = document.getElementById("subtask-priority-select");
+      const submitBtn = document.getElementById("subtask-modal-submit-btn");
+
+      heading.innerHTML = `<span>✏️</span><span>تعديل المهمة / الفرع</span>`;
+      parentLabel.textContent = meta.parentTask
+        ? `فرع تابع لـ: ${meta.parentTask.title}`
+        : `مهمة رئيسية في خطة مذاكرتك`;
+
+      if (titleInput) titleInput.value = meta.task.title || "";
+      if (prioritySelect) prioritySelect.value = meta.task.priority || "medium";
+      if (estInput) estInput.value = meta.task.estMinutes || "";
+      if (submitBtn) submitBtn.textContent = "حفظ التعديلات ✓";
+
+      openModal("add-subtask-modal");
+      setTimeout(() => {
+        titleInput?.focus();
+        titleInput?.select();
+      }, 60);
+    }
+
+    async function editTask(taskId, title, priority = "medium", estMinutes = null) {
+      if (!userProfile) return;
+      const cleanTitle = (title || "").trim();
+      if (!cleanTitle) return;
+
+      const tasks = getUserTasks();
+      const meta = findTaskMeta(tasks, taskId);
+      if (!meta) return;
+
+      const parsedEst = parseInt(estMinutes, 10);
+      meta.task.title = cleanTitle;
+      meta.task.priority = PRIORITY_META[priority] ? priority : "medium";
+      meta.task.estMinutes = parsedEst && parsedEst >= 5 && parsedEst <= 360 ? parsedEst : null;
+
+      await patchUserDoc({ tasks });
+      renderTasksUI();
+      showToast(`تم تعديل الفرع إلى: "${cleanTitle}" ✏️`, "success");
     }
 
     async function addTask(title, priority = "medium", estMinutes = null, parentId = null) {
@@ -2339,6 +2393,7 @@
             </div>
             <div class="flex items-center gap-1.5 shrink-0 mr-auto sm:mr-0">
               <button type="button" data-task-action="add-sub" data-task-id="${escapeHtml(t.id)}" title="إضافة مهمة فرعية" class="px-2.5 py-1.5 rounded-xl text-xs font-extrabold bg-violet-500/15 hover:bg-violet-600 text-violet-600 dark:text-violet-300 hover:text-white transition-all">+ فرع 🌿</button>
+              <button type="button" data-task-action="edit" data-task-id="${escapeHtml(t.id)}" title="تعديل المهمة" class="p-1.5 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500 text-amber-600 dark:text-amber-300 hover:text-white transition-all">✏️</button>
               ${!t.completed ? `<button type="button" data-task-action="focus" data-task-id="${escapeHtml(t.id)}" class="px-2.5 py-1.5 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition-all">ركز ▶</button>` : ""}
               <button type="button" data-task-action="delete" data-task-id="${escapeHtml(t.id)}" title="حذف المهمة" class="p-1.5 rounded-xl text-xs font-bold bg-rose-500/10 hover:bg-rose-600 text-rose-600 dark:text-rose-400 hover:text-white transition-all">🗑️</button>
             </div>
@@ -2405,8 +2460,8 @@
       const CENTER_Y = 2000;
       const ROOT_W = 216;
       const ROOT_H = 94;
-      const NODE_W = 212;
-      const NODE_H = 82;
+      const NODE_W = 228;
+      const NODE_H = 84;
       const H_GAP = 72;
       const V_GAP = 22;
 
@@ -2538,7 +2593,7 @@
                style="left:${left}px; top:${top}px; width:${p.w}px; height:${p.h}px;">
             <div class="flex items-start gap-2 min-w-0">
               <button type="button" data-task-action="toggle" data-task-id="${escapeHtml(t.id)}" class="mt-0.5 w-5 h-5 rounded-lg flex items-center justify-center shrink-0 text-[10px] font-black border transition-all ${t.completed ? "bg-emerald-500 border-emerald-500 text-white" : "border-slate-300 dark:border-slate-600 hover:border-indigo-500"}">${t.completed ? "✓" : ""}</button>
-              <p title="${escapeHtml(t.title)}" class="text-xs font-extrabold leading-snug overflow-hidden flex-1 ${t.completed ? "line-through text-slate-400" : ""}" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${pDot} ${escapeHtml(t.title)}</p>
+              <p data-mm-dbl-edit="${escapeHtml(t.id)}" title="${escapeHtml(t.title)} — نقرتين للتعديل" class="text-xs font-extrabold leading-snug overflow-hidden flex-1 cursor-text ${t.completed ? "line-through text-slate-400" : ""}" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${pDot} ${escapeHtml(t.title)}</p>
             </div>
             <div class="flex items-center justify-between gap-1 pt-1 border-t border-slate-100 dark:border-slate-800">
               <div class="flex items-center gap-1">
@@ -2548,6 +2603,7 @@
               </div>
               <div class="flex items-center gap-1">
                 <button type="button" data-task-action="add-sub" data-task-id="${escapeHtml(t.id)}" title="إضافة فرع جديد" class="w-6 h-6 rounded-lg text-xs font-black bg-violet-500/15 hover:bg-violet-600 text-violet-600 dark:text-violet-300 hover:text-white flex items-center justify-center transition-all">+</button>
+                <button type="button" data-task-action="edit" data-task-id="${escapeHtml(t.id)}" title="تعديل الفرع" class="w-6 h-6 rounded-lg text-[10px] font-bold bg-amber-500/15 hover:bg-amber-500 text-amber-600 dark:text-amber-300 hover:text-white flex items-center justify-center transition-all">✏️</button>
                 ${!t.completed ? `<button type="button" data-task-action="focus" data-task-id="${escapeHtml(t.id)}" title="ابدأ المؤقت على هذا الفرع" class="w-6 h-6 rounded-lg text-[10px] font-black bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center transition-all">▶</button>` : ""}
                 <button type="button" data-task-action="delete" data-task-id="${escapeHtml(t.id)}" title="حذف" class="w-6 h-6 rounded-lg text-[10px] font-bold bg-rose-500/10 hover:bg-rose-600 text-rose-500 hover:text-white flex items-center justify-center transition-all">✕</button>
               </div>
@@ -3327,14 +3383,23 @@
         estInput.value = "";
       });
 
-      document.getElementById("close-subtask-modal-btn").addEventListener("click", () => closeModal("add-subtask-modal"));
+      document.getElementById("close-subtask-modal-btn").addEventListener("click", () => {
+        editingTaskId = null;
+        closeModal("add-subtask-modal");
+      });
       document.getElementById("add-subtask-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const title = document.getElementById("subtask-title-input").value;
         const priority = document.getElementById("subtask-priority-select").value;
         const est = document.getElementById("subtask-est-input").value;
         if (!title.trim()) return;
-        await addTask(title, priority, est, pendingSubtaskParentId);
+        if (editingTaskId) {
+          const targetId = editingTaskId;
+          editingTaskId = null;
+          await editTask(targetId, title, priority, est);
+        } else {
+          await addTask(title, priority, est, pendingSubtaskParentId);
+        }
         closeModal("add-subtask-modal");
       });
 
@@ -3363,6 +3428,7 @@
         else if (action === "focus") focusOnTask(taskId);
         else if (action === "delete") deleteTask(taskId);
         else if (action === "add-sub") openAddSubtaskModal(taskId);
+        else if (action === "edit") openEditTaskModal(taskId);
         else if (action === "collapse") {
           if (collapsedTaskIds.has(taskId)) collapsedTaskIds.delete(taskId);
           else collapsedTaskIds.add(taskId);
@@ -3372,6 +3438,10 @@
       document.getElementById("tasks-list").addEventListener("click", handleTaskClick);
       document.getElementById("timer-quick-tasks-list").addEventListener("click", handleTaskClick);
       document.getElementById("mindmap-nodes").addEventListener("click", handleTaskClick);
+      document.getElementById("mindmap-nodes").addEventListener("dblclick", (e) => {
+        const titleEl = e.target.closest("[data-mm-dbl-edit]");
+        if (titleEl) openEditTaskModal(titleEl.dataset.mmDblEdit);
+      });
 
       // Mind Map Pan & Zoom
       document.getElementById("mm-zoom-in-btn").addEventListener("click", () => zoomMindMap(0.15));
