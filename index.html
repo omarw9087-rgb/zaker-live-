@@ -952,7 +952,31 @@
     // الصق هنا الـ ICE Servers Array اللي بتاخده من موقع سيرفر الـ TURN، بالشكل ده:
     //   { urls: "turn:HOST:80", username: "USERNAME", credential: "PASSWORD" },
     //   { urls: "turns:HOST:443?transport=tcp", username: "USERNAME", credential: "PASSWORD" }
-    const VOICE_TURN_SERVERS = [
+    const VOICE_TURN_SERVERS = [const iceServers = [
+  {
+    urls: "stun:stun.relay.metered.ca:80",
+  },
+  {
+    urls: "turn:standard.relay.metered.ca:80",
+    username: "37215ed936b33cba27e95356",
+    credential: "d2JJ8gH+aNf6yyTX",
+  },
+  {
+    urls: "turn:standard.relay.metered.ca:80?transport=tcp",
+    username: "37215ed936b33cba27e95356",
+    credential: "d2JJ8gH+aNf6yyTX",
+  },
+  {
+    urls: "turn:standard.relay.metered.ca:443",
+    username: "37215ed936b33cba27e95356",
+    credential: "d2JJ8gH+aNf6yyTX",
+  },
+  {
+    urls: "turns:standard.relay.metered.ca:443?transport=tcp",
+    username: "37215ed936b33cba27e95356",
+    credential: "d2JJ8gH+aNf6yyTX",
+  },
+];
 
     ];
 
