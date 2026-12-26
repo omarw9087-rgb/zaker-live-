@@ -3336,21 +3336,59 @@ service cloud.firestore {
         err.name = "InsecureContextError";
         throw err;
       }
-      return navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      });
+      // Some phones refuse the voice filters, or need a moment until another app lets go of the mic
+      const attempts = [
+        { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        true,
+        { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      ];
+      let lastErr = null;
+      for (const audio of attempts) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({ audio });
+        } catch (err) {
+          lastErr = err;
+          if (["NotAllowedError", "SecurityError", "NotFoundError"].includes(err?.name)) break; // retrying cannot help
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+      if (lastErr?.name === "NotAllowedError") {
+        try { lastErr.siteState = (await navigator.permissions.query({ name: "microphone" })).state; } catch {}
+      }
+      throw lastErr;
+    }
+
+    // The mic was allowed in the browser settings while I am listening only: open it by itself
+    async function watchMicPermission() {
+      try {
+        const status = await navigator.permissions.query({ name: "microphone" });
+        status.onchange = () => {
+          if (status.state === "granted" && voiceConnected && voiceListenOnly) enableVoiceMic();
+        };
+      } catch {}
     }
 
     function describeMicError(err) {
+      const android = /Android/i.test(navigator.userAgent);
+      const code = ` (${err?.name || "Error"})`;
       switch (err?.name) {
-        case "InsecureContextError": return "المايك يعمل فقط على رابط https (مثل رابط GitHub Pages)";
+        case "InsecureContextError": return "المايك يعمل فقط على رابط يبدأ بـ https" + code;
         case "NotAllowedError":
-        case "SecurityError": return "المتصفح يمنع المايك — اسمح بالميكروفون من إعدادات الموقع بجانب الرابط، ثم اضغط تفعيل";
+        case "SecurityError":
+          if (/system/i.test(err.message) || (android && err.siteState === "granted")) {
+            return (android
+              ? "الهاتف يمنع المايك عن المتصفح — افتح إعدادات الهاتف ← التطبيقات ← Chrome ← الأذونات ← الميكروفون، واختر السماح"
+              : "نظام الجهاز يمنع المايك عن المتصفح — اسمح به من إعدادات الخصوصية") + code;
+          }
+          if (err.siteState === "prompt") return "لم تتم الموافقة على طلب المايك — اضغط تفعيل ثم اختر السماح" + code;
+          return (android
+            ? "المايك محظور لهذا الموقع — اضغط الأيقونة بجانب الرابط ← الأذونات ← الميكروفون، واختر السماح"
+            : "المايك محظور لهذا الموقع — اسمح بالميكروفون من الأيقونة بجانب الرابط، ثم اضغط تفعيل") + code;
         case "NotFoundError":
-        case "OverconstrainedError": return "لا يوجد مايك متصل بهذا الجهاز";
+        case "OverconstrainedError": return "لم يجد المتصفح أي مايك في هذا الجهاز" + code;
         case "NotReadableError":
-        case "AbortError": return "المايك مستخدم في برنامج آخر — أغلقه ثم اضغط تفعيل";
-        default: return "تعذّر فتح المايك";
+        case "AbortError": return "المايك مشغول أو مغلق — أنهِ أي مكالمة أو تسجيل صوت، وتأكد أن المايك غير مغلق من الإعدادات السريعة، ثم اضغط تفعيل" + code;
+        default: return "تعذّر فتح المايك" + code;
       }
     }
 
@@ -3475,6 +3513,7 @@ service cloud.firestore {
       voiceJoinedAt = performance.now();
       if (stream) useVoiceMic(stream);
       else enterListenOnly(micErr);
+      watchMicPermission();
 
       if (live) {
         if (!voicePeersUnsub) subscribeVoicePeers(roomId); // the earlier listener was refused: try again
@@ -3667,7 +3706,7 @@ service cloud.firestore {
       if (voiceJoining) {
         pill.textContent = "بانتظار المايك...";
         pill.className = pillBase + pillWaiting;
-        helper.textContent = "وافق على طلب الميكروفون في المتصفح للتحدث مع أصحابك";
+        helper.textContent = "اختر السماح في طلب الميكروفون. لو لم يظهر الطلب، أغلق الفقاعات العائمة (مثل ماسنجر) وجرّب مرة أخرى";
       } else if (voiceConnected) {
         pill.textContent = voicePublished ? "متصل لايف" : "جاري الاتصال...";
         pill.className = pillBase + (voicePublished ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : pillWaiting);
