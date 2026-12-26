@@ -3115,7 +3115,19 @@ service cloud.firestore {
       } catch {}
     }
 
-    function failVoiceAttempt(link) {
+    // Why did this attempt fail? S = setup error, A = no answer from the other side, N = no network route.
+    // The letters after it are the address kinds each side offered: h(ost) s(rflx) p(rflx) r(elay).
+    function diagnoseVoiceFailure(link, err) {
+      const pc = link.pc;
+      if (!pc) return link.failCode || "S";
+      const kinds = (d) => [...new Set(Array.from((d?.sdp || "").matchAll(/ typ (\w)/g), (m) => m[1]))].join("") || "0";
+      const stage = err ? `S:${err.name || "Error"}` : (pc.remoteDescription ? "N" : "A");
+      return `${stage}-${kinds(pc.localDescription)}-${kinds(pc.remoteDescription)}${VOICE_TURN_SERVERS.length ? "-T" : ""}`;
+    }
+
+    function failVoiceAttempt(link, err = null) {
+      link.failCode = diagnoseVoiceFailure(link, err);
+      console.warn("Voice attempt failed:", link.failCode, err || "");
       dropVoicePc(link);
       if (voiceLinks.get(link.id) !== link) return;
       link.fails++;
@@ -3160,7 +3172,8 @@ service cloud.firestore {
     }
 
     // Weak networks lose and delay packets, which is heard as choppy sound
-    function steadyVoice(tx) {
+    function steadyVoice(tx, link) {
+      if (link.fails % 2) return; // every second try is a plain call, in case a phone dislikes these extras
       try {
         // "red": every packet also carries a copy of the previous one, so a lost packet is not heard
         const codecs = RTCRtpReceiver.getCapabilities("audio").codecs;
@@ -3201,12 +3214,12 @@ service cloud.firestore {
         link.timer = setTimeout(() => failVoiceAttempt(link), VOICE_CONNECT_MS);
         const track = voiceLocalStream?.getAudioTracks()[0];
         // Always two-way, so a mic that is enabled later works without a new call
-        steadyVoice(pc.addTransceiver(track || "audio", { direction: "sendrecv", streams: voiceLocalStream ? [voiceLocalStream] : [] }));
+        steadyVoice(pc.addTransceiver(track || "audio", { direction: "sendrecv", streams: voiceLocalStream ? [voiceLocalStream] : [] }), link);
         await pc.setLocalDescription(await pc.createOffer());
         await sendVoiceSdp(link, pc);
       } catch (err) {
         console.warn("WebRTC offer error:", err);
-        if (link.pc === pc) failVoiceAttempt(link);
+        if (link.pc === pc) failVoiceAttempt(link, err);
       }
     }
 
@@ -3218,7 +3231,7 @@ service cloud.firestore {
         await pc.setRemoteDescription({ type: "offer", sdp });
         const tx = pc.getTransceivers()[0];
         tx.direction = "sendrecv";
-        steadyVoice(tx);
+        steadyVoice(tx, link);
         if (voiceLocalStream) {
           tx.sender.setStreams?.(voiceLocalStream);
           await tx.sender.replaceTrack(voiceLocalStream.getAudioTracks()[0]);
@@ -3228,7 +3241,7 @@ service cloud.firestore {
         sendVoiceSdp(link, pc);
       } catch (err) {
         console.warn("WebRTC answer error:", err);
-        if (link.pc === pc) failVoiceAttempt(link);
+        if (link.pc === pc) failVoiceAttempt(link, err);
       }
     }
 
@@ -3672,9 +3685,15 @@ service cloud.firestore {
       // Only people who are still there: someone who just closed the page is not a network problem
       const failed = Array.from(voiceLinks.values())
         .filter((l) => !l.up && l.fails >= 2 && voicePeersMap.get(l.id)?.seenAt > l.downAt)
-        .map((l) => voicePeersMap.get(l.id).name);
+        .map((l) => ({ name: voicePeersMap.get(l.id).name, code: l.failCode }));
       if (failed.length) {
-        return { text: `تعذّر توصيل الصوت مع ${failed.join(" و")} — شبكة أحدكما تمنع الاتصال المباشر. جرّبوا Wi-Fi أو شبكة أخرى، وسنعيد المحاولة تلقائياً` };
+        const names = failed.map((f) => f.name).join(" و");
+        const code = `(كود: ${failed[0].code})`;
+        if (failed[0].code.startsWith("A")) return { text: `${names} لم يرد على الاتصال — اطلب منه تحديث الصفحة ودخول الصوت مرة أخرى ${code}` };
+        if (failed[0].code.startsWith("S")) return { text: `حدث خطأ أثناء تجهيز المكالمة مع ${names} — حدّثوا الصفحة على الجهازين ${code}` };
+        return {
+          text: `لا يوجد طريق للصوت بينك وبين ${names}. على هاتف أندرويد: الإعدادات ← التطبيقات ← Chrome ← الأذونات ← الأجهزة القريبة ← السماح، ثم أعد فتح Chrome. وأوقفوا أي VPN ${code}`
+        };
       }
       return null;
     }
