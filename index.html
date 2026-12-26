@@ -653,6 +653,12 @@
               </div>
             </div>
 
+            <!-- Voice Problem + Fix Button (Hidden unless something needs the user) -->
+            <div id="voice-alert" class="hidden flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30">
+              <span id="voice-alert-text" class="flex-1 min-w-[180px] text-xs font-bold leading-relaxed text-amber-700 dark:text-amber-300"></span>
+              <button id="voice-alert-btn" type="button" class="hidden shrink-0 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-white transition-all"></button>
+            </div>
+
             <!-- Active Voice Participants Strip -->
             <div id="voice-peers-strip" class="flex flex-wrap items-center gap-2.5 pt-1"></div>
             <!-- Hidden Remote WebRTC Audio Elements Container -->
@@ -942,6 +948,14 @@
       appId: "1:849915783628:web:3a61f58d4c6ca09a485569"
     };
 
+    // سيرفر TURN: بيوصّل الصوت لما شبكة حد من الطلاب (داتا الموبايل مثلاً) تمنع الاتصال المباشر.
+    // الصق هنا الـ ICE Servers Array اللي بتاخده من موقع سيرفر الـ TURN، بالشكل ده:
+    //   { urls: "turn:HOST:80", username: "USERNAME", credential: "PASSWORD" },
+    //   { urls: "turns:HOST:443?transport=tcp", username: "USERNAME", credential: "PASSWORD" }
+    const VOICE_TURN_SERVERS = [
+
+    ];
+
     let fb = null; // Holds Firebase SDK functions & instances once loaded
     let fbReady = false;
 
@@ -973,6 +987,7 @@
           onSnapshot: fsMod.onSnapshot,
           addDoc: fsMod.addDoc,
           query: fsMod.query,
+          where: fsMod.where,
           orderBy: fsMod.orderBy,
           limit: fsMod.limit,
           serverTimestamp: fsMod.serverTimestamp
@@ -1021,28 +1036,40 @@
     let silentFocusMode = false;
 
     // Room Live Voice Chat (WebRTC Mesh + Firestore Signaling) State
-    const VOICE_ICE_SERVERS = [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun2.l.google.com:19302" }
+    const VOICE_STUN_SERVERS = [
+      { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }
     ];
+    const VOICE_PING_MS = 25000;      // how often I refresh my presence
+    const VOICE_STALE_MS = 80000;     // no refresh for this long = that person is gone
+    const VOICE_CONNECT_MS = 15000;   // time one connection attempt gets before a new one
+    const VOICE_RETRY_MS = [500, 2000, 5000, 10000, 20000, 40000, 60000];
     let voiceConnected = false;
     let voiceJoining = false;
     let voiceMuted = false;
     let voiceDeafened = false;
     let voiceListenOnly = false;
-    let voiceJoinedAtMs = 0;
+    let voiceMicError = "";
+    let voiceFault = "";                 // "rules" | "quota" when Firestore refuses the voice data
+    let voicePlaybackBlocked = false;    // browser wants a tap before it plays sound
+    let voiceRoomId = null;              // room this voice session belongs to
+    let voiceSelfId = "";                // account + browser, so one account can talk from two devices
+    let voiceSession = "";               // new value on every join: tells a rejoin apart from the old call
+    let voicePublished = false;          // the server confirmed that I am in voice
+    let voiceJoinedAt = 0;
+    let voiceLastPingAt = 0;
+    let voiceClockOffset = null;         // server clock minus this device's clock (devices can be minutes off)
+    let voiceNegCounter = 0;
+    let voiceIceServers = null;
     let voiceLocalStream = null;
-    let voicePeerConns = new Map();       // remoteUid -> RTCPeerConnection
-    let voicePendingIce = new Map();      // remoteUid -> RTCIceCandidateInit[]
-    let voiceRemoteStreams = new Map();   // remoteUid -> MediaStream
-    let voicePeersMap = new Map();        // uid -> { uid, name, avatar, photoURL, muted, lastPingMs }
-    let voiceAnalysers = new Map();       // uid -> { analyser, data, source }
-    let voiceSpeakingSet = new Set();     // Set of uids currently speaking
-    let voiceProcessedSignals = new Set();
+    let voiceMicMeter = null;            // { analyser, data, source }
+    let voiceLinks = new Map();          // peerId -> { id, session, neg, pc, up, fails, timer, ... }
+    let voiceEarlyIce = new Map();       // candidates that arrived before their offer/answer
+    let voicePeersMap = new Map();       // peerId -> { id, uid, name, avatar, photoURL, muted, session, pingMs, seenAt }
+    let voiceSpeakingSet = new Set();    // Set of peerIds currently speaking
+    let voiceStripKey = "";
     let voicePeersUnsub = null;
     let voiceSignalsUnsub = null;
-    let voicePingInterval = null;
+    let voiceTickInterval = null;
     let voiceVadInterval = null;
 
     // Tasks & Interactive Mind Map State
@@ -1060,6 +1087,8 @@
     let activeSoundNodes = [];
     let soundGainNode = null;
     let soundVolume = 0.35;
+    // Per-sound loudness, so each one is clearly audible at the default slider position
+    const AMBIENT_GAIN = { rain: 2.25, brown: 1.1, focus40: 0.2 };
 
     // Profile Avatar Picker State
     const AVATARS = ["🎓", "🚀", "🧠", "💻", "🦁", "🌟", "🔥", "⚡", "🦉", "🏆", "📚", "🎯"];
@@ -1475,6 +1504,7 @@
       if (roomsUnsubscribe) { roomsUnsubscribe(); roomsUnsubscribe = null; }
       if (roomChatUnsubscribe) { roomChatUnsubscribe(); roomChatUnsubscribe = null; }
       leaveVoiceChat(true);
+      unsubscribeVoicePeers();
       stopAmbientSound();
 
       isRunning = false;
@@ -1500,18 +1530,21 @@
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
       if (!audioCtx) audioCtx = new AC();
-      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      if (audioCtx.state !== "running") audioCtx.resume().catch(() => {}); // "suspended", or "interrupted" on iPhone
       return audioCtx;
     }
 
     function stopAmbientSound() {
-      activeSoundNodes.forEach((n) => {
+      const nodes = activeSoundNodes;
+      if (soundGainNode) soundGainNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.04); // short fade, no click
+      setTimeout(() => nodes.forEach((n) => {
         try { if (typeof n.stop === "function") n.stop(); } catch {}
         try { if (typeof n.disconnect === "function") n.disconnect(); } catch {}
-      });
+      }), 250);
       activeSoundNodes = [];
       soundGainNode = null;
       activeSoundType = "off";
+      updateAudioSession();
       updateSoundButtonsUI();
     }
 
@@ -1520,9 +1553,12 @@
       if (type === "off") return;
       const ctx = getOrCreateAudioCtx();
       if (!ctx) return;
+      activeSoundType = type;
+      updateAudioSession();
 
       const gain = ctx.createGain();
-      gain.gain.value = soundVolume * 0.45;
+      gain.gain.value = 0;
+      gain.gain.setTargetAtTime(soundVolume * AMBIENT_GAIN[type], ctx.currentTime, 0.12);
       gain.connect(ctx.destination);
       soundGainNode = gain;
       activeSoundNodes.push(gain);
@@ -1562,7 +1598,6 @@
         osc2.type = "sine";
         osc1.frequency.value = 200;
         osc2.frequency.value = 240; // 40Hz binaural beat difference
-        gain.gain.value = soundVolume * 0.2;
         osc1.connect(gain);
         osc2.connect(gain);
         osc1.start();
@@ -1570,7 +1605,6 @@
         activeSoundNodes.push(osc1, osc2);
       }
 
-      activeSoundType = type;
       updateSoundButtonsUI();
     }
 
@@ -1721,6 +1755,7 @@
 
     async function startTimer() {
       if (isRunning || !userProfile) return;
+      getOrCreateAudioCtx(); // this tap is what allows the end-of-session chime to play later
       const subject = document.getElementById("subject-input").value.trim() || "مذاكرة عامة 📚";
       isRunning = true;
       runningStartedAtMs = Date.now();
@@ -2688,8 +2723,7 @@ service cloud.firestore {
     async function leaveRoom() {
       leaveVoiceChat(false);
       if (roomChatUnsubscribe) { roomChatUnsubscribe(); roomChatUnsubscribe = null; }
-      if (voicePeersUnsub) { voicePeersUnsub(); voicePeersUnsub = null; }
-      voicePeersMap.clear();
+      unsubscribeVoicePeers();
       currentRoomId = null;
       await patchUserDoc({ roomId: null });
       saveRunningTimerState();
@@ -2818,192 +2852,474 @@ service cloud.firestore {
 
     // =========================================================================
     // 11. ROOM LIVE VOICE CHAT (WEBRTC MESH + FIRESTORE SIGNALING + DEMO SIM)
+    //     rooms/{room}/voicePeers/{account_device} : who is in voice right now
+    //     rooms/{room}/voiceSignals/{auto}         : call setup, addressed to one device, deleted once read
     // =========================================================================
-    function subscribeVoicePeers(roomId) {
+    function getVoiceDeviceId() {
+      let id = safeStorage.get("zaker_live_voice_device");
+      if (!id) {
+        id = Math.random().toString(36).slice(2, 10);
+        safeStorage.set("zaker_live_voice_device", id);
+      }
+      return id;
+    }
+
+    function getVoiceSelfId() {
+      return isDemoMode || !fbReady || !fb ? currentUser.uid : `${currentUser.uid}_${getVoiceDeviceId()}`;
+    }
+
+    function getVoiceIceServers() {
+      if (!voiceIceServers) {
+        voiceIceServers = [...VOICE_STUN_SERVERS, ...VOICE_TURN_SERVERS.flat()]; // flat: a pasted array may bring its own [ ]
+        try {
+          new RTCPeerConnection({ iceServers: voiceIceServers }).close();
+        } catch (err) {
+          console.error("VOICE_TURN_SERVERS is not valid and was skipped:", err);
+          voiceIceServers = VOICE_STUN_SERVERS;
+        }
+      }
+      return voiceIceServers;
+    }
+
+    // iPhone: lets sound play with the silent switch on, and must be "play-and-record" while the mic is open
+    function updateAudioSession() {
+      try {
+        if (!navigator.audioSession) return;
+        navigator.audioSession.type = (voiceConnected || voiceJoining)
+          ? "play-and-record"
+          : (activeSoundType !== "off" ? "playback" : "auto");
+      } catch {}
+    }
+
+    // --- Presence -----------------------------------------------------------
+    function isVoicePeerFresh(p) {
+      if (isDemoMode) return true;
+      const link = voiceLinks.get(p.id);
+      const closedPage = link?.wasUp && !link.up; // the call dropped: without a new sign of life they left
+      if (performance.now() - p.seenAt > (closedPage ? VOICE_PING_MS + 10000 : VOICE_STALE_MS)) return false;
+      const age = Date.now() + (voiceClockOffset || 0) - p.pingMs;
+      return age < (voiceClockOffset === null ? 600000 : VOICE_STALE_MS);
+    }
+
+    function unsubscribeVoicePeers() {
       if (voicePeersUnsub) { voicePeersUnsub(); voicePeersUnsub = null; }
+      if (voiceTickInterval) { clearInterval(voiceTickInterval); voiceTickInterval = null; }
       voicePeersMap.clear();
+    }
+
+    function subscribeVoicePeers(roomId) {
+      unsubscribeVoicePeers();
+      voiceFault = "";
+      voiceSelfId = getVoiceSelfId();
 
       if (isDemoMode || !fbReady || !fb) {
         const roomDemos = leaderboardPeers.filter((p) => p.roomId === roomId).slice(0, 2);
         roomDemos.forEach((p, idx) => {
           voicePeersMap.set(p.uid, {
+            id: p.uid,
             uid: p.uid,
             name: p.name,
             avatar: p.avatar || "🎓",
             photoURL: "",
-            muted: idx === 1,
-            lastPingMs: Date.now()
+            muted: idx === 1
           });
         });
         renderVoiceUI();
         return;
       }
 
-      try {
-        const peersRef = fb.collection(fb.db, "rooms", roomId, "voicePeers");
-        voicePeersUnsub = fb.onSnapshot(peersRef, (snap) => {
-          const now = Date.now();
-          const activeUids = new Set();
-          voicePeersMap.clear();
-          snap.forEach((d) => {
-            const data = d.data();
-            if (!data) return;
-            const lastPing = Number(data.lastPingMs) || 0;
-            if (now - lastPing > 65000 && d.id !== currentUser?.uid) return;
-            activeUids.add(d.id);
-            voicePeersMap.set(d.id, { uid: d.id, ...data });
-          });
-
-          if (voiceConnected && currentUser) {
-            // Connect to new peers (deterministic initiator prevents WebRTC glare)
-            activeUids.forEach((remoteUid) => {
-              if (remoteUid === currentUser.uid) return;
-              if (!voicePeerConns.has(remoteUid) && currentUser.uid < remoteUid) {
-                initiateVoiceOffer(remoteUid);
-              }
-            });
-            // Clean up peers who left
-            Array.from(voicePeerConns.keys()).forEach((remoteUid) => {
-              if (!activeUids.has(remoteUid)) cleanupVoicePeer(remoteUid);
-            });
+      voicePeersUnsub = fb.onSnapshot(fb.collection(fb.db, "rooms", roomId, "voicePeers"), (snap) => {
+        const before = voicePeersMap;
+        voicePeersMap = new Map();
+        snap.forEach((d) => {
+          const data = d.data({ serverTimestamps: "estimate" }) || {};
+          const pingMs = data.pingAt?.toMillis ? data.pingAt.toMillis() : (Number(data.lastPingMs) || 0);
+          if (d.id === voiceSelfId && data.session === voiceSession && !d.metadata.hasPendingWrites) {
+            voiceClockOffset = pingMs - Date.now();
+            voicePublished = true;
           }
-          renderVoiceUI();
-        });
-      } catch (err) {
-        console.warn("Voice peers subscription error:", err);
-      }
-    }
-
-    function createVoicePeerConnection(remoteUid) {
-      if (voicePeerConns.has(remoteUid)) return voicePeerConns.get(remoteUid);
-      const pc = new RTCPeerConnection({ iceServers: VOICE_ICE_SERVERS });
-      voicePeerConns.set(remoteUid, pc);
-
-      if (voiceLocalStream) {
-        voiceLocalStream.getTracks().forEach((track) => pc.addTrack(track, voiceLocalStream));
-      }
-
-      pc.onicecandidate = (e) => {
-        if (e.candidate && currentRoomId && currentUser && fbReady && fb) {
-          fb.addDoc(fb.collection(fb.db, "rooms", currentRoomId, "voiceSignals"), {
-            type: "ice",
-            from: currentUser.uid,
-            to: remoteUid,
-            candidate: e.candidate.toJSON(),
-            ts: Date.now()
-          }).catch(() => {});
-        }
-      };
-
-      pc.ontrack = (e) => {
-        const stream = e.streams[0];
-        if (!stream) return;
-        voiceRemoteStreams.set(remoteUid, stream);
-        attachRemoteAudio(remoteUid, stream);
-        attachVoiceAnalyser(remoteUid, stream);
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-          cleanupVoicePeer(remoteUid);
-        }
-      };
-      return pc;
-    }
-
-    async function initiateVoiceOffer(remoteUid) {
-      if (!currentRoomId || !currentUser || !fbReady || !fb) return;
-      try {
-        const pc = createVoicePeerConnection(remoteUid);
-        const offer = await pc.createOffer({ offerToReceiveAudio: true });
-        await pc.setLocalDescription(offer);
-        await fb.addDoc(fb.collection(fb.db, "rooms", currentRoomId, "voiceSignals"), {
-          type: "offer",
-          from: currentUser.uid,
-          to: remoteUid,
-          sdp: { type: offer.type, sdp: offer.sdp },
-          ts: Date.now()
-        });
-      } catch (err) {
-        console.warn("WebRTC offer error:", err);
-      }
-    }
-
-    function subscribeVoiceSignals(roomId) {
-      if (voiceSignalsUnsub) { voiceSignalsUnsub(); voiceSignalsUnsub = null; }
-      if (isDemoMode || !fbReady || !fb || !currentUser) return;
-
-      const sigRef = fb.collection(fb.db, "rooms", roomId, "voiceSignals");
-      voiceSignalsUnsub = fb.onSnapshot(sigRef, (snap) => {
-        snap.docChanges().forEach(async (change) => {
-          if (change.type !== "added") return;
-          const id = change.doc.id;
-          if (voiceProcessedSignals.has(id)) return;
-          voiceProcessedSignals.add(id);
-
-          const sig = change.doc.data();
-          if (!sig || sig.to !== currentUser.uid || (sig.ts && sig.ts < voiceJoinedAtMs - 10000)) return;
-
-          const fromUid = sig.from;
-          try {
-            if (sig.type === "offer") {
-              const pc = createVoicePeerConnection(fromUid);
-              await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
-              const queued = voicePendingIce.get(fromUid) || [];
-              for (const c of queued) await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
-              voicePendingIce.delete(fromUid);
-
-              const answer = await pc.createAnswer();
-              await pc.setLocalDescription(answer);
-              await fb.addDoc(fb.collection(fb.db, "rooms", roomId, "voiceSignals"), {
-                type: "answer",
-                from: currentUser.uid,
-                to: fromUid,
-                sdp: { type: answer.type, sdp: answer.sdp },
-                ts: Date.now()
-              });
-            } else if (sig.type === "answer") {
-              const pc = voicePeerConns.get(fromUid);
-              if (pc && pc.signalingState === "have-local-offer") {
-                await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
-                const queued = voicePendingIce.get(fromUid) || [];
-                for (const c of queued) await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
-                voicePendingIce.delete(fromUid);
-              }
-            } else if (sig.type === "ice" && sig.candidate) {
-              const pc = voicePeerConns.get(fromUid);
-              if (pc && pc.remoteDescription) {
-                await pc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
-              } else {
-                const list = voicePendingIce.get(fromUid) || [];
-                list.push(sig.candidate);
-                voicePendingIce.set(fromUid, list);
-              }
-            }
-          } catch (err) {
-            console.warn("Signal handling warning:", err);
+          // Sweep entries whose browser was closed long ago without leaving
+          if (voiceClockOffset !== null && Date.now() + voiceClockOffset - pingMs > 600000) {
+            fb.deleteDoc(d.ref).catch(() => {});
+            return;
           }
+          if (!data.session) return; // written by an older version of this page
+          const old = before.get(d.id);
+          const unchanged = old && old.pingMs === pingMs && old.session === data.session;
+          voicePeersMap.set(d.id, { ...data, id: d.id, pingMs, seenAt: unchanged ? old.seenAt : performance.now() });
         });
+        syncVoiceLinks();
+        renderVoiceUI();
+      }, (err) => {
+        voicePeersUnsub = null;
+        handleVoiceError(err);
+      });
+
+      voiceTickInterval = setInterval(() => {
+        if (voiceConnected && performance.now() - voiceLastPingAt > VOICE_PING_MS - 2500) publishVoicePresence();
+        syncVoiceLinks();
+        renderVoiceUI();
+      }, 5000);
+    }
+
+    function publishVoicePresence() {
+      if (!voiceConnected || isDemoMode || !fbReady || !fb) return;
+      voiceLastPingAt = performance.now();
+      fb.setDoc(fb.doc(fb.db, "rooms", voiceRoomId, "voicePeers", voiceSelfId), {
+        uid: currentUser.uid,
+        name: userProfile.name,
+        avatar: userProfile.avatar || "🎓",
+        photoURL: userProfile.photoURL || "",
+        muted: voiceMuted,
+        session: voiceSession,
+        pingAt: fb.serverTimestamp()
+      }).catch(handleVoiceError);
+    }
+
+    function handleVoiceError(err) {
+      console.warn("Voice signaling error:", err);
+      if (err?.code === "permission-denied") voiceFault = "rules";
+      else if (err?.code === "resource-exhausted") voiceFault = "quota";
+      else return; // brief network trouble: Firestore retries by itself
+      if (voiceConnected) leaveVoiceChat(true);
+      renderVoiceUI();
+    }
+
+    // --- One link per person: keep the calls in step with who is present ------
+    function syncVoiceLinks() {
+      if (!voiceConnected || isDemoMode) return;
+
+      const me = voicePeersMap.get(voiceSelfId);
+      if (voicePublished && me && me.session !== voiceSession) {
+        leaveVoiceChat(true, true);
+        showToast("تم فتح الصوت من نافذة أخرى في نفس المتصفح", "amber");
+        return;
+      }
+
+      // A call can reach me a moment before the caller's presence does: leave such a new link alone
+      const justCalled = (link) => link.id < voiceSelfId && !link.up && performance.now() - link.bornAt < 5000;
+
+      voicePeersMap.forEach((p) => {
+        if (p.id === voiceSelfId) return;
+        const link = voiceLinks.get(p.id);
+        if (link && p.session !== link.session && !justCalled(link)) closeVoiceLink(p.id); // left and came back
+        if (!voiceLinks.has(p.id) && isVoicePeerFresh(p)) openVoiceLink(p.id, p.session);
+      });
+
+      voiceLinks.forEach((link, id) => {
+        const p = voicePeersMap.get(id);
+        const gone = p ? !link.up && !isVoicePeerFresh(p) : !justCalled(link);
+        if (gone) closeVoiceLink(id);
       });
     }
 
-    function attachRemoteAudio(uid, stream) {
+    function openVoiceLink(id, session) {
+      const link = {
+        id, session, neg: 0, pc: null, up: false, wasUp: false, fails: 0, timer: null,
+        bornAt: performance.now(), downAt: performance.now(), trickle: false, outIce: [], iceTimer: null
+      };
+      voiceLinks.set(id, link);
+      if (voiceSelfId < id) startVoiceOffer(link); // one fixed side calls, so two offers never collide
+      return link;
+    }
+
+    function markVoiceLinkDown(link) {
+      if (link.up) link.downAt = performance.now();
+      link.up = false;
+    }
+
+    function dropVoicePc(link) {
+      clearTimeout(link.timer);
+      clearTimeout(link.iceTimer);
+      link.timer = link.iceTimer = null;
+      markVoiceLinkDown(link);
+      const pc = link.pc;
+      link.pc = null;
+      if (pc) { try { pc.close(); } catch {} }
+    }
+
+    function closeVoiceLink(id) {
+      const link = voiceLinks.get(id);
+      if (!link) return;
+      voiceLinks.delete(id);
+      dropVoicePc(link);
+      const audio = document.getElementById(`voice-audio-${id}`);
+      if (audio) audio.srcObject = null;
+    }
+
+    function createVoicePc(link) {
+      dropVoicePc(link);
+      const pc = new RTCPeerConnection({ iceServers: getVoiceIceServers() });
+      link.pc = pc;
+      link.trickle = false;
+      link.outIce = [];
+
+      pc.onicecandidate = (e) => {
+        // Early candidates already travel inside the offer/answer; only late ones are sent on their own
+        if (link.pc !== pc || !e.candidate || !link.trickle) return;
+        link.outIce.push(e.candidate.toJSON());
+        if (link.iceTimer) return;
+        link.iceTimer = setTimeout(() => {
+          link.iceTimer = null;
+          sendVoiceSignal(link, "ice", { candidates: link.outIce.splice(0) });
+        }, 250);
+      };
+
+      pc.ontrack = (e) => {
+        if (link.pc === pc) attachRemoteAudio(link.id, e.streams[0] || new MediaStream([e.track]));
+      };
+
+      const onState = () => { if (link.pc === pc) handleVoiceLinkState(link); };
+      pc.onconnectionstatechange = onState;
+      pc.oniceconnectionstatechange = onState;
+      return pc;
+    }
+
+    function handleVoiceLinkState(link) {
+      const state = link.pc.connectionState || link.pc.iceConnectionState;
+      if (state === "connected" || state === "completed") {
+        if (!link.up) logVoiceRoute(link.pc);
+        clearTimeout(link.timer);
+        link.timer = null;
+        link.up = link.wasUp = true;
+        link.fails = 0;
+      } else if (state === "disconnected") {
+        if (link.up) link.timer = setTimeout(() => failVoiceAttempt(link), 6000); // often recovers by itself
+        markVoiceLinkDown(link);
+      } else if (state === "failed" || state === "closed") {
+        failVoiceAttempt(link);
+      }
+      renderVoiceUI();
+    }
+
+    async function logVoiceRoute(pc) {
+      try {
+        const stats = await pc.getStats();
+        stats.forEach((s) => {
+          if (s.type !== "candidate-pair" || !s.nominated || s.state !== "succeeded") return;
+          const type = stats.get(s.localCandidateId)?.candidateType;
+          console.info(`Voice connected (${type === "relay" ? "through TURN" : "direct"})`);
+        });
+      } catch {}
+    }
+
+    function failVoiceAttempt(link) {
+      dropVoicePc(link);
+      if (voiceLinks.get(link.id) !== link) return;
+      link.fails++;
+      if (link.fails === 2 && !VOICE_TURN_SERVERS.length) {
+        console.warn("Voice: no direct route to a peer. Fill in VOICE_TURN_SERVERS to relay the call.");
+      }
+      if (voiceSelfId < link.id) {
+        const wait = VOICE_RETRY_MS[Math.min(link.fails, VOICE_RETRY_MS.length) - 1];
+        link.timer = setTimeout(() => startVoiceOffer(link), wait);
+      }
+      renderVoiceUI();
+    }
+
+    // --- Signaling ------------------------------------------------------------
+    function sendVoiceSignal(link, type, body) {
+      if (!voiceConnected || voiceLinks.get(link.id) !== link) return;
+      fb.addDoc(fb.collection(fb.db, "rooms", voiceRoomId, "voiceSignals"), {
+        type,
+        from: voiceSelfId,
+        to: link.id,
+        fromSession: voiceSession,
+        toSession: link.session,
+        neg: link.neg,
+        ts: Date.now(),
+        ...body
+      }).catch(handleVoiceError);
+    }
+
+    async function sendVoiceSdp(link, pc) {
+      // Give the network a moment so most candidates fit in this one message
+      if (pc.iceGatheringState !== "complete") {
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 800);
+          pc.addEventListener("icegatheringstatechange", () => {
+            if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+          });
+        });
+      }
+      if (link.pc !== pc) return;
+      link.trickle = true;
+      sendVoiceSignal(link, pc.localDescription.type, { sdp: pc.localDescription.sdp });
+    }
+
+    async function startVoiceOffer(link) {
+      if (!voiceConnected || voiceLinks.get(link.id) !== link) return;
+      link.neg = ++voiceNegCounter;
+      let pc = null;
+      try {
+        pc = createVoicePc(link);
+        link.timer = setTimeout(() => failVoiceAttempt(link), VOICE_CONNECT_MS);
+        const track = voiceLocalStream?.getAudioTracks()[0];
+        // Always two-way, so a mic that is enabled later works without a new call
+        pc.addTransceiver(track || "audio", { direction: "sendrecv", streams: voiceLocalStream ? [voiceLocalStream] : [] });
+        await pc.setLocalDescription(await pc.createOffer());
+        await sendVoiceSdp(link, pc);
+      } catch (err) {
+        console.warn("WebRTC offer error:", err);
+        if (link.pc === pc) failVoiceAttempt(link);
+      }
+    }
+
+    async function answerVoiceOffer(link, sdp) {
+      let pc = null;
+      try {
+        pc = createVoicePc(link);
+        link.timer = setTimeout(() => failVoiceAttempt(link), VOICE_CONNECT_MS + 5000);
+        await pc.setRemoteDescription({ type: "offer", sdp });
+        const tx = pc.getTransceivers()[0];
+        tx.direction = "sendrecv";
+        if (voiceLocalStream) {
+          tx.sender.setStreams?.(voiceLocalStream);
+          await tx.sender.replaceTrack(voiceLocalStream.getAudioTracks()[0]);
+        }
+        await pc.setLocalDescription(await pc.createAnswer());
+        addVoiceCandidates(link, takeEarlyIce(link));
+        sendVoiceSdp(link, pc);
+      } catch (err) {
+        console.warn("WebRTC answer error:", err);
+        if (link.pc === pc) failVoiceAttempt(link);
+      }
+    }
+
+    const earlyIceKey = (from, session, neg) => `${from}|${session}|${neg}`;
+
+    function takeEarlyIce(link) {
+      const key = earlyIceKey(link.id, link.session, link.neg);
+      const list = voiceEarlyIce.get(key) || [];
+      voiceEarlyIce.delete(key);
+      return list;
+    }
+
+    function addVoiceCandidates(link, list) {
+      list.forEach((c) => link.pc?.addIceCandidate(c).catch(() => {}));
+    }
+
+    async function handleVoiceSignal(sig) {
+      if (!voiceConnected || sig.toSession !== voiceSession) return;
+      let link = voiceLinks.get(sig.from);
+
+      if (sig.type === "offer") {
+        if (voiceSelfId < sig.from) return;
+        if (link && link.session === sig.fromSession && sig.neg <= link.neg) return; // already seen
+        if (!link || link.session !== sig.fromSession) {
+          closeVoiceLink(sig.from);
+          link = openVoiceLink(sig.from, sig.fromSession);
+        }
+        link.neg = sig.neg;
+        await answerVoiceOffer(link, sig.sdp);
+        return;
+      }
+
+      const current = link && link.session === sig.fromSession && link.neg === sig.neg;
+      if (sig.type === "answer") {
+        if (!current || link.pc?.signalingState !== "have-local-offer") return;
+        await link.pc.setRemoteDescription({ type: "answer", sdp: sig.sdp });
+        addVoiceCandidates(link, takeEarlyIce(link));
+      } else if (sig.type === "ice" && Array.isArray(sig.candidates)) {
+        if (current && link.pc?.remoteDescription) {
+          addVoiceCandidates(link, sig.candidates);
+        } else {
+          const key = earlyIceKey(sig.from, sig.fromSession, sig.neg);
+          voiceEarlyIce.set(key, [...(voiceEarlyIce.get(key) || []), ...sig.candidates]);
+        }
+      }
+    }
+
+    function subscribeVoiceSignals() {
+      if (voiceSignalsUnsub) { voiceSignalsUnsub(); voiceSignalsUnsub = null; }
+      const inbox = fb.query(
+        fb.collection(fb.db, "rooms", voiceRoomId, "voiceSignals"),
+        fb.where("to", "==", voiceSelfId)
+      );
+      const queues = new Map(); // messages from one person are handled strictly in order
+      voiceSignalsUnsub = fb.onSnapshot(inbox, (snap) => {
+        snap.docChanges()
+          .filter((change) => change.type === "added")
+          .map((change) => ({ ref: change.doc.ref, sig: change.doc.data() }))
+          .sort((a, b) => (a.sig.ts || 0) - (b.sig.ts || 0))
+          .forEach(({ ref, sig }) => {
+            fb.deleteDoc(ref).catch(() => {});
+            const last = queues.get(sig.from) || Promise.resolve();
+            queues.set(sig.from, last.then(() => handleVoiceSignal(sig)).catch((err) => console.warn("Signal handling warning:", err)));
+          });
+      }, handleVoiceError);
+    }
+
+    // --- Playing other people's sound -------------------------------------------
+    function attachRemoteAudio(id, stream) {
       const container = document.getElementById("voice-audio-container");
       if (!container) return;
-      let audio = document.getElementById(`voice-audio-${uid}`);
+      let audio = document.getElementById(`voice-audio-${id}`);
       if (!audio) {
         audio = document.createElement("audio");
-        audio.id = `voice-audio-${uid}`;
+        audio.id = `voice-audio-${id}`;
         audio.autoplay = true;
         audio.playsInline = true;
         container.appendChild(audio);
       }
       audio.srcObject = stream;
       audio.muted = voiceDeafened;
-      audio.play().catch(() => {});
+      playVoiceAudio(audio);
     }
 
-    function attachVoiceAnalyser(uid, stream) {
+    function playVoiceAudio(audio) {
+      audio.play().catch((err) => {
+        if (err?.name !== "NotAllowedError") return;
+        voicePlaybackBlocked = true;
+        renderVoiceUI();
+      });
+    }
+
+    function resumeVoicePlayback() {
+      voicePlaybackBlocked = false;
+      document.querySelectorAll("#voice-audio-container audio").forEach((audio) => {
+        if (audio.srcObject && audio.paused) playVoiceAudio(audio);
+      });
+      renderVoiceUI();
+    }
+
+    // --- Microphone -------------------------------------------------------------
+    async function openVoiceMic() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        const err = new Error("Microphone needs https");
+        err.name = "InsecureContextError";
+        throw err;
+      }
+      return navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    }
+
+    function describeMicError(err) {
+      switch (err?.name) {
+        case "InsecureContextError": return "المايك يعمل فقط على رابط https (مثل رابط GitHub Pages)";
+        case "NotAllowedError":
+        case "SecurityError": return "المتصفح يمنع المايك — اسمح بالميكروفون من إعدادات الموقع بجانب الرابط، ثم اضغط تفعيل";
+        case "NotFoundError":
+        case "OverconstrainedError": return "لا يوجد مايك متصل بهذا الجهاز";
+        case "NotReadableError":
+        case "AbortError": return "المايك مستخدم في برنامج آخر — أغلقه ثم اضغط تفعيل";
+        default: return "تعذّر فتح المايك";
+      }
+    }
+
+    function useVoiceMic(stream) {
+      stopVoiceMic();
+      voiceLocalStream = stream;
+      voiceListenOnly = false;
+      voiceMicError = "";
+      const track = stream.getAudioTracks()[0];
+      track.enabled = !voiceMuted;
+      track.onended = () => { if (voiceLocalStream === stream) enableVoiceMic(); }; // headset unplugged, phone call...
+      voiceLinks.forEach((link) => {
+        link.pc?.getTransceivers()[0]?.sender.replaceTrack(track).catch(() => {});
+      });
+
       const ctx = getOrCreateAudioCtx();
       if (!ctx) return;
       try {
@@ -3011,30 +3327,68 @@ service cloud.firestore {
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
         source.connect(analyser);
-        voiceAnalysers.set(uid, { analyser, data: new Uint8Array(analyser.frequencyBinCount), source });
+        voiceMicMeter = { analyser, data: new Uint8Array(analyser.frequencyBinCount), source };
       } catch {}
     }
 
+    function stopVoiceMic() {
+      if (voiceMicMeter) { try { voiceMicMeter.source.disconnect(); } catch {} voiceMicMeter = null; }
+      if (voiceLocalStream) {
+        voiceLocalStream.getTracks().forEach((t) => { t.onended = null; try { t.stop(); } catch {} });
+        voiceLocalStream = null;
+      }
+    }
+
+    function enterListenOnly(err) {
+      stopVoiceMic();
+      voiceListenOnly = true;
+      voiceMuted = true;
+      voiceMicError = describeMicError(err);
+    }
+
+    async function enableVoiceMic() {
+      const session = voiceSession;
+      const wasListenOnly = voiceListenOnly;
+      try {
+        const stream = await openVoiceMic();
+        if (!voiceConnected || voiceSession !== session) { stream.getTracks().forEach((t) => t.stop()); return; }
+        if (wasListenOnly) voiceMuted = false;
+        useVoiceMic(stream);
+        if (wasListenOnly) showToast("المايك شغال الآن 🎤", "success");
+      } catch (err) {
+        if (!voiceConnected || voiceSession !== session) return;
+        enterListenOnly(err);
+        showToast(voiceMicError, "amber");
+      }
+      publishVoicePresence();
+      renderVoiceUI();
+    }
+
+    // --- Join / leave / controls --------------------------------------------------
     function startVoiceVadLoop() {
       if (voiceVadInterval) clearInterval(voiceVadInterval);
       voiceVadInterval = setInterval(() => {
         const nextSpeaking = new Set();
-        voiceAnalysers.forEach((item, uid) => {
-          if (uid === currentUser?.uid && (voiceMuted || voiceListenOnly)) return;
-          item.analyser.getByteTimeDomainData(item.data);
+        if (voiceMicMeter && !voiceMuted) {
+          const { analyser, data } = voiceMicMeter;
+          analyser.getByteTimeDomainData(data);
           let sum = 0;
-          for (let i = 0; i < item.data.length; i++) {
-            const v = (item.data[i] - 128) / 128;
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128;
             sum += v * v;
           }
-          if (Math.sqrt(sum / item.data.length) > 0.03) nextSpeaking.add(uid);
+          if (Math.sqrt(sum / data.length) > 0.03) nextSpeaking.add(voiceSelfId);
+        }
+        voiceLinks.forEach((link, id) => {
+          const level = link.up ? link.pc?.getReceivers()[0]?.getSynchronizationSources?.()[0]?.audioLevel : 0;
+          if (level > 0.03 && !voicePeersMap.get(id)?.muted) nextSpeaking.add(id);
         });
 
         // Subtle demo voice activity simulation
         if (isDemoMode && voiceConnected) {
           voicePeersMap.forEach((p) => {
-            if (p.uid !== currentUser?.uid && !p.muted && Math.random() > 0.65) {
-              nextSpeaking.add(p.uid);
+            if (p.id !== voiceSelfId && !p.muted && Math.random() > 0.65) {
+              nextSpeaking.add(p.id);
             }
           });
         }
@@ -3044,159 +3398,209 @@ service cloud.firestore {
       }, 280);
     }
 
-    function cleanupVoicePeer(remoteUid) {
-      const pc = voicePeerConns.get(remoteUid);
-      if (pc) { try { pc.close(); } catch {} voicePeerConns.delete(remoteUid); }
-      voicePendingIce.delete(remoteUid);
-      voiceRemoteStreams.delete(remoteUid);
-      const an = voiceAnalysers.get(remoteUid);
-      if (an) { try { an.source.disconnect(); } catch {} voiceAnalysers.delete(remoteUid); }
-      const audio = document.getElementById(`voice-audio-${remoteUid}`);
-      if (audio) audio.remove();
-    }
-
     async function joinVoiceChat() {
       if (voiceConnected || voiceJoining || !currentRoomId || !userProfile) return;
+      const roomId = currentRoomId;
+      const session = Math.random().toString(36).slice(2, 12);
+      voiceSession = session;
       voiceJoining = true;
-      voiceListenOnly = false;
       voiceMuted = false;
       voiceDeafened = false;
-      voiceJoinedAtMs = Date.now();
-      voiceProcessedSignals.clear();
+      voiceListenOnly = false;
+      voiceMicError = "";
+      voicePlaybackBlocked = false;
+      updateAudioSession();
+      renderVoiceUI();
 
-      try {
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          voiceLocalStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-          });
-          attachVoiceAnalyser(currentUser.uid, voiceLocalStream);
-        } else {
-          voiceListenOnly = true;
-          voiceMuted = true;
-        }
-      } catch {
-        voiceListenOnly = true;
-        voiceMuted = true;
-        showToast("تعذّر فتح المايك — تم الدخول بوضع الاستماع فقط 🎧", "amber");
+      let stream = null;
+      let micErr = null;
+      try { stream = await openVoiceMic(); } catch (err) { micErr = err; }
+      if (voiceSession !== session) { // cancelled while the permission prompt was open
+        stream?.getTracks().forEach((t) => t.stop());
+        return;
       }
 
-      voiceConnected = true;
+      const live = !isDemoMode && fbReady && fb;
+      voiceRoomId = roomId;
+      voiceSelfId = getVoiceSelfId();
       voiceJoining = false;
+      voiceConnected = true;
+      voicePublished = !live;
+      voiceJoinedAt = performance.now();
+      if (stream) useVoiceMic(stream);
+      else enterListenOnly(micErr);
 
-      const myPeerObj = {
-        uid: currentUser.uid,
-        name: userProfile.name,
-        avatar: userProfile.avatar || "🎓",
-        photoURL: userProfile.photoURL || "",
-        muted: voiceMuted,
-        lastPingMs: Date.now()
-      };
-      voicePeersMap.set(currentUser.uid, myPeerObj);
-
-      if (!isDemoMode && fbReady && fb) {
-        const peerRef = fb.doc(fb.db, "rooms", currentRoomId, "voicePeers", currentUser.uid);
-        await fb.setDoc(peerRef, myPeerObj).catch(() => {});
-        subscribeVoiceSignals(currentRoomId);
-
-        // Initiate offers to already-present peers with higher UID
-        voicePeersMap.forEach((p) => {
-          if (p.uid !== currentUser.uid && currentUser.uid < p.uid) {
-            initiateVoiceOffer(p.uid);
-          }
+      if (live) {
+        if (!voicePeersUnsub) subscribeVoicePeers(roomId); // the earlier listener was refused: try again
+        voiceFault = "";
+        subscribeVoiceSignals();
+        publishVoicePresence();
+      } else {
+        voicePeersMap.set(voiceSelfId, {
+          id: voiceSelfId,
+          uid: currentUser.uid,
+          name: userProfile.name,
+          avatar: userProfile.avatar || "🎓",
+          photoURL: userProfile.photoURL || "",
+          muted: voiceMuted
         });
-
-        voicePingInterval = setInterval(() => {
-          if (!voiceConnected || !currentRoomId || !currentUser) return;
-          fb.setDoc(fb.doc(fb.db, "rooms", currentRoomId, "voicePeers", currentUser.uid), {
-            lastPingMs: Date.now(),
-            muted: voiceMuted
-          }, { merge: true }).catch(() => {});
-        }, 15000);
       }
 
       startVoiceVadLoop();
       renderVoiceUI();
-      showToast(voiceListenOnly ? "دخلت الغرفة الصوتية (استماع فقط) 🎧" : "تم الاتصال بالغرفة الصوتية 🎙️", "success");
+      showToast(
+        voiceListenOnly ? "تعذّر فتح المايك — تم الدخول بوضع الاستماع فقط 🎧" : "تم الاتصال بالغرفة الصوتية 🎙️",
+        voiceListenOnly ? "amber" : "success"
+      );
     }
 
-    function leaveVoiceChat(silent = false) {
-      if (voicePingInterval) { clearInterval(voicePingInterval); voicePingInterval = null; }
+    // Resolves once my presence is removed, so sign-out can wait for it
+    function leaveVoiceChat(silent = false, keepPresence = false) {
+      const wasConnected = voiceConnected;
       if (voiceVadInterval) { clearInterval(voiceVadInterval); voiceVadInterval = null; }
       if (voiceSignalsUnsub) { voiceSignalsUnsub(); voiceSignalsUnsub = null; }
 
-      Array.from(voicePeerConns.keys()).forEach(cleanupVoicePeer);
-      if (voiceLocalStream) {
-        voiceLocalStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
-        voiceLocalStream = null;
-      }
-      const myAn = currentUser ? voiceAnalysers.get(currentUser.uid) : null;
-      if (myAn) { try { myAn.source.disconnect(); } catch {} voiceAnalysers.delete(currentUser.uid); }
+      Array.from(voiceLinks.keys()).forEach(closeVoiceLink);
+      voiceEarlyIce.clear();
+      stopVoiceMic();
+      document.getElementById("voice-audio-container")?.replaceChildren();
 
-      if (!isDemoMode && fbReady && fb && currentRoomId && currentUser && voiceConnected) {
-        fb.deleteDoc(fb.doc(fb.db, "rooms", currentRoomId, "voicePeers", currentUser.uid)).catch(() => {});
+      let removed = Promise.resolve();
+      if (wasConnected && !keepPresence && !isDemoMode && fbReady && fb) {
+        removed = fb.deleteDoc(fb.doc(fb.db, "rooms", voiceRoomId, "voicePeers", voiceSelfId)).catch(() => {});
       }
-      if (currentUser) voicePeersMap.delete(currentUser.uid);
+      if (!keepPresence) voicePeersMap.delete(voiceSelfId);
 
       voiceConnected = false;
       voiceJoining = false;
       voiceMuted = false;
       voiceDeafened = false;
+      voiceListenOnly = false;
+      voiceMicError = "";
+      voicePlaybackBlocked = false;
+      voicePublished = false;
+      voiceSession = "";
       voiceSpeakingSet.clear();
+      updateAudioSession();
       renderVoiceUI();
-      if (!silent) showToast("غادرت الغرفة الصوتية", "info");
+      if (wasConnected && !silent) showToast("غادرت الغرفة الصوتية", "info");
+      return removed;
     }
 
-    async function toggleVoiceMute() {
+    function toggleVoiceMute() {
       if (!voiceConnected) return;
-      if (voiceListenOnly) {
-        showToast("أنت في وضع الاستماع فقط (تحقق من صلاحية المايك في المتصفح)", "amber");
-        return;
-      }
+      if (voiceListenOnly) { enableVoiceMic(); return; }
       voiceMuted = !voiceMuted;
-      if (voiceLocalStream) {
-        voiceLocalStream.getAudioTracks().forEach((t) => { t.enabled = !voiceMuted; });
-      }
-      const me = voicePeersMap.get(currentUser.uid);
+      voiceLocalStream?.getAudioTracks().forEach((t) => { t.enabled = !voiceMuted; });
+      const me = voicePeersMap.get(voiceSelfId);
       if (me) me.muted = voiceMuted;
-      if (!isDemoMode && fbReady && fb && currentRoomId) {
-        await fb.setDoc(fb.doc(fb.db, "rooms", currentRoomId, "voicePeers", currentUser.uid), { muted: voiceMuted, lastPingMs: Date.now() }, { merge: true }).catch(() => {});
-      }
+      publishVoicePresence();
       renderVoiceUI();
     }
 
     function toggleVoiceDeafen() {
       if (!voiceConnected) return;
       voiceDeafened = !voiceDeafened;
-      const container = document.getElementById("voice-audio-container");
-      if (container) {
-        container.querySelectorAll("audio").forEach((a) => { a.muted = voiceDeafened; });
-      }
+      document.querySelectorAll("#voice-audio-container audio").forEach((a) => { a.muted = voiceDeafened; });
       renderVoiceUI();
+    }
+
+    // Back from another app, screen lock or a network change: refresh everything at once
+    function wakeVoice() {
+      if (!voiceConnected || document.hidden) return;
+      if (performance.now() - voiceLastPingAt > 10000) publishVoicePresence();
+      resumeVoicePlayback();
+      if (voiceLocalStream?.getAudioTracks()[0]?.readyState === "ended") enableVoiceMic();
+      voiceLinks.forEach((link) => {
+        if (link.up || link.pc) return;
+        link.fails = 0;
+        clearTimeout(link.timer);
+        if (voiceSelfId < link.id) startVoiceOffer(link);
+      });
+    }
+
+    // --- Voice UI -------------------------------------------------------------------
+    function getVisibleVoicePeers() {
+      return Array.from(voicePeersMap.values()).filter((p) =>
+        p.id === voiceSelfId ? voiceConnected : (isVoicePeerFresh(p) || voiceLinks.get(p.id)?.up)
+      );
     }
 
     function renderVoicePeersStrip() {
       const strip = document.getElementById("voice-peers-strip");
       const countBadge = document.getElementById("voice-peers-count-badge");
       if (!strip) return;
-      const peers = Array.from(voicePeersMap.values());
+      const peers = getVisibleVoicePeers().map((p) => {
+        const mine = p.id === voiceSelfId;
+        const link = voiceLinks.get(p.id);
+        const waiting = voiceConnected && !mine && !isDemoMode && !link?.up;
+        const speaking = voiceSpeakingSet.has(p.id);
+        return {
+          name: p.name,
+          note: mine ? "(أنت)" : (p.uid === currentUser?.uid ? "(جهازك الآخر)" : ""),
+          avatar: p.avatar || "🎓",
+          photoURL: p.photoURL || "",
+          speaking,
+          icon: waiting ? (link?.fails >= 2 ? "⚠️" : "⏳") : (p.muted ? "🔇" : (speaking ? "🔊" : "🎤"))
+        };
+      });
+
+      const key = JSON.stringify(peers);
+      if (key === voiceStripKey) return; // nothing changed: keep the pictures from reloading
+      voiceStripKey = key;
       if (countBadge) countBadge.textContent = `${peers.length} في الصوت`;
 
       if (peers.length === 0) {
         strip.innerHTML = `<span class="text-[11px] font-bold text-slate-400">لا يوجد أحد في الصوت حالياً — كن أول من ينضم 🎙️</span>`;
         return;
       }
-      strip.innerHTML = peers.map((p) => {
-        const speaking = voiceSpeakingSet.has(p.uid);
-        return `
-          <div class="flex items-center gap-2 px-3 py-1.5 rounded-2xl border bg-slate-50 dark:bg-navy-800/80 transition-all ${speaking ? "voice-speaking-ring" : "border-slate-200 dark:border-slate-700"}">
+      strip.innerHTML = peers.map((p) => `
+          <div class="flex items-center gap-2 px-3 py-1.5 rounded-2xl border bg-slate-50 dark:bg-navy-800/80 transition-all ${p.speaking ? "voice-speaking-ring" : "border-slate-200 dark:border-slate-700"}">
             <span class="w-6 h-6 rounded-lg bg-white dark:bg-navy-900 flex items-center justify-center text-sm overflow-hidden">
-              ${p.photoURL ? `<img src="${escapeHtml(p.photoURL)}" alt="" class="w-full h-full object-cover" onerror="this.remove()" />` : escapeHtml(p.avatar || "🎓")}
+              ${p.photoURL ? `<img src="${escapeHtml(p.photoURL)}" alt="" class="w-full h-full object-cover" onerror="this.remove()" />` : escapeHtml(p.avatar)}
             </span>
-            <span class="text-xs font-extrabold">${escapeHtml(p.name)}</span>
-            <span class="text-[11px]">${p.muted ? "🔇" : (speaking ? "🔊" : "🎤")}</span>
+            <span class="text-xs font-extrabold">${escapeHtml(p.name)} ${p.note}</span>
+            <span class="text-[11px]">${p.icon}</span>
           </div>
-        `;
-      }).join("");
+        `).join("");
+    }
+
+    // The one problem the user can act on right now, most important first
+    function getVoiceAlert() {
+      if (voiceFault === "rules") {
+        return {
+          text: "قواعد Firestore المنشورة لا تسمح بالغرفة الصوتية — انسخ القواعد وانشرها من Firebase Console ثم ادخل الصوت مرة أخرى",
+          label: "نسخ القواعد 📋",
+          run: () => {
+            copyTextFallback(getFirestoreRulesSnippet());
+            showToast("تم نسخ قواعد Firestore 📋 الصقها في Rules واضغط Publish", "success");
+          }
+        };
+      }
+      if (voiceFault === "quota") return { text: "انتهى الحد اليومي المجاني لقاعدة البيانات — الصوت سيعود تلقائياً بعد تجديده" };
+      if (!voiceConnected) return null;
+      if (voicePlaybackBlocked) return { text: "المتصفح أوقف تشغيل الصوت", label: "تشغيل الصوت 🔊", run: resumeVoicePlayback };
+      if (voiceListenOnly) return { text: `أنت في وضع الاستماع فقط: ${voiceMicError}`, label: "تفعيل المايك 🎤", run: enableVoiceMic };
+      if (!voicePublished && performance.now() - voiceJoinedAt > 8000) return { text: "السيرفر لا يستجيب — تأكد من اتصال الإنترنت" };
+      // Only people who are still there: someone who just closed the page is not a network problem
+      const failed = Array.from(voiceLinks.values())
+        .filter((l) => !l.up && l.fails >= 2 && voicePeersMap.get(l.id)?.seenAt > l.downAt)
+        .map((l) => voicePeersMap.get(l.id).name);
+      if (failed.length) {
+        return { text: `تعذّر توصيل الصوت مع ${failed.join(" و")} — شبكة أحدكما تمنع الاتصال المباشر. جرّبوا Wi-Fi أو شبكة أخرى، وسنعيد المحاولة تلقائياً` };
+      }
+      return null;
+    }
+
+    function describeVoiceStatus() {
+      if (isDemoMode) return "أنت متصل الآن (محاكاة الصوت في الوضع التجريبي • يعمل WebRTC حقيقي مع حساب جوجل)";
+      const others = getVisibleVoicePeers().filter((p) => p.id !== voiceSelfId);
+      if (!others.length) return "أنت وحدك في الصوت الآن — أرسل كود الغرفة لأصحابك 👋";
+      const waiting = others.filter((p) => !voiceLinks.get(p.id)?.up).map((p) => p.name);
+      if (waiting.length) return `جاري توصيل الصوت مع: ${waiting.join("، ")}...`;
+      return voiceListenOnly
+        ? "متصل بالصوت — أنت تستمع لأصحابك الآن 🎧"
+        : "متصل بالصوت الحقيقي عبر WebRTC — تحدّث مع أصحابك في الغرفة!";
     }
 
     function renderVoiceUI() {
@@ -3207,26 +3611,42 @@ service cloud.firestore {
       const deafenBtn = document.getElementById("voice-deafen-btn");
       if (!joinBtn) return;
 
-      if (voiceConnected) {
-        pill.textContent = "متصل لايف";
-        pill.className = "px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
-        helper.textContent = isDemoMode
-          ? "أنت متصل الآن (محاكاة الصوت في الوضع التجريبي • يعمل WebRTC حقيقي مع حساب جوجل)"
-          : "متصل بالصوت الحقيقي عبر WebRTC — تحدّث مع أصحابك في الغرفة!";
-        joinBtn.textContent = "📞 مغادرة الصوت";
-        joinBtn.className = "px-4 py-2 rounded-2xl text-xs font-extrabold text-white bg-rose-600 hover:bg-rose-500 shadow-md shadow-rose-500/20 transition-all";
-        muteBtn.classList.remove("hidden");
-        deafenBtn.classList.remove("hidden");
-        muteBtn.textContent = voiceMuted ? "🔇 المايك مكتوم" : "🎤 المايك مفتوح";
-        deafenBtn.textContent = voiceDeafened ? "🔕 السماعة مكتومة" : "🔊 السماعة شغالة";
+      const pillBase = "px-2 py-0.5 rounded-full text-[10px] font-extrabold ";
+      const pillWaiting = "bg-amber-500/15 text-amber-600 dark:text-amber-400";
+      const active = voiceConnected || voiceJoining;
+      if (voiceJoining) {
+        pill.textContent = "بانتظار المايك...";
+        pill.className = pillBase + pillWaiting;
+        helper.textContent = "وافق على طلب الميكروفون في المتصفح للتحدث مع أصحابك";
+      } else if (voiceConnected) {
+        pill.textContent = voicePublished ? "متصل لايف" : "جاري الاتصال...";
+        pill.className = pillBase + (voicePublished ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : pillWaiting);
+        helper.textContent = describeVoiceStatus();
       } else {
         pill.textContent = "غير متصل";
-        pill.className = "px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-100 dark:bg-navy-800 text-slate-500";
+        pill.className = pillBase + "bg-slate-100 dark:bg-navy-800 text-slate-500";
         helper.textContent = "ادخل الصوت للتحدث أو الاستماع مع أصحابك في الغرفة مباشرة";
-        joinBtn.textContent = "🎙️ دخول الصوت";
-        joinBtn.className = "px-4 py-2 rounded-2xl text-xs font-extrabold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-md shadow-emerald-500/20 transition-all";
-        muteBtn.classList.add("hidden");
-        deafenBtn.classList.add("hidden");
+      }
+
+      joinBtn.textContent = voiceJoining ? "إلغاء" : (voiceConnected ? "📞 مغادرة الصوت" : "🎙️ دخول الصوت");
+      joinBtn.className = active
+        ? "px-4 py-2 rounded-2xl text-xs font-extrabold text-white bg-rose-600 hover:bg-rose-500 shadow-md shadow-rose-500/20 transition-all"
+        : "px-4 py-2 rounded-2xl text-xs font-extrabold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-md shadow-emerald-500/20 transition-all";
+      muteBtn.classList.toggle("hidden", !voiceConnected);
+      deafenBtn.classList.toggle("hidden", !voiceConnected);
+      muteBtn.textContent = voiceListenOnly ? "🎤 تفعيل المايك" : (voiceMuted ? "🔇 المايك مكتوم" : "🎤 المايك مفتوح");
+      deafenBtn.textContent = voiceDeafened ? "🔕 السماعة مكتومة" : "🔊 السماعة شغالة";
+
+      const notice = getVoiceAlert();
+      const noticeBox = document.getElementById("voice-alert");
+      const noticeBtn = document.getElementById("voice-alert-btn");
+      noticeBox.classList.toggle("hidden", !notice);
+      noticeBox.classList.toggle("flex", Boolean(notice));
+      if (notice) {
+        document.getElementById("voice-alert-text").textContent = notice.text;
+        noticeBtn.textContent = notice.label || "";
+        noticeBtn.classList.toggle("hidden", !notice.label);
+        noticeBtn.onclick = notice.run || null;
       }
       renderVoicePeersStrip();
     }
@@ -3439,6 +3859,8 @@ service cloud.firestore {
     async function handleSignOut() {
       if (isRunning) await pauseTimer();
       clearRunningTimerState();
+      // Leave voice while still signed in, otherwise my name stays in the room
+      await Promise.race([leaveVoiceChat(true), new Promise((r) => setTimeout(r, 1000))]);
       resetTransientState();
       safeStorage.remove("zaker_live_v5_demo_active");
       if (!isDemoMode && fbReady && fb) {
@@ -3571,7 +3993,7 @@ service cloud.firestore {
       document.getElementById("sound-volume-slider").addEventListener("input", (e) => {
         soundVolume = Number(e.target.value) / 100;
         if (soundGainNode) {
-          soundGainNode.gain.value = activeSoundType === "focus40" ? soundVolume * 0.2 : soundVolume * 0.45;
+          soundGainNode.gain.setTargetAtTime(soundVolume * AMBIENT_GAIN[activeSoundType], audioCtx.currentTime, 0.03);
         }
       });
 
@@ -3798,7 +4220,7 @@ service cloud.firestore {
 
       // Room Voice Chat Controls
       document.getElementById("voice-join-leave-btn").addEventListener("click", () => {
-        if (voiceConnected) leaveVoiceChat(false);
+        if (voiceConnected || voiceJoining) leaveVoiceChat(false);
         else joinVoiceChat();
       });
       document.getElementById("voice-mute-btn").addEventListener("click", toggleVoiceMute);
@@ -3877,13 +4299,24 @@ service cloud.firestore {
 
       // Persist running timer cleanly right before Refresh / close (never pauses or deletes!)
       window.addEventListener("beforeunload", () => {
-        if (voiceConnected) leaveVoiceChat(true);
         if (userProfile) {
           syncElapsedFocusSeconds(false);
           saveProfileLocal();
           saveRunningTimerState();
         }
       });
+
+      // Voice: leave when the page really closes, recover when it wakes up or the network changes
+      window.addEventListener("pagehide", () => leaveVoiceChat(true));
+      window.addEventListener("online", wakeVoice);
+      document.addEventListener("visibilitychange", wakeVoice);
+
+      // Browsers only allow sound after a tap, so any tap also unlocks the chime and blocked voices
+      const unlockSound = () => {
+        if (audioCtx || isRunning) getOrCreateAudioCtx();
+        if (voicePlaybackBlocked) resumeVoicePlayback();
+      };
+      ["click", "touchend", "keydown"].forEach((ev) => document.addEventListener(ev, unlockSound, { passive: true }));
     }
 
     // Boot Application
