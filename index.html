@@ -948,36 +948,19 @@
       appId: "1:849915783628:web:3a61f58d4c6ca09a485569"
     };
 
-    // سيرفر TURN: بيوصّل الصوت لما شبكة حد من الطلاب (داتا الموبايل مثلاً) تمنع الاتصال المباشر.
-    // الصق هنا الـ ICE Servers Array اللي بتاخده من موقع سيرفر الـ TURN، بالشكل ده:
-    //   { urls: "turn:HOST:80", username: "USERNAME", credential: "PASSWORD" },
-    //   { urls: "turns:HOST:443?transport=tcp", username: "USERNAME", credential: "PASSWORD" }
-    const VOICE_TURN_SERVERS = [const iceServers = [
-  {
-    urls: "stun:stun.relay.metered.ca:80",
-  },
-  {
-    urls: "turn:standard.relay.metered.ca:80",
-    username: "37215ed936b33cba27e95356",
-    credential: "d2JJ8gH+aNf6yyTX",
-  },
-  {
-    urls: "turn:standard.relay.metered.ca:80?transport=tcp",
-    username: "37215ed936b33cba27e95356",
-    credential: "d2JJ8gH+aNf6yyTX",
-  },
-  {
-    urls: "turn:standard.relay.metered.ca:443",
-    username: "37215ed936b33cba27e95356",
-    credential: "d2JJ8gH+aNf6yyTX",
-  },
-  {
-    urls: "turns:standard.relay.metered.ca:443?transport=tcp",
-    username: "37215ed936b33cba27e95356",
-    credential: "d2JJ8gH+aNf6yyTX",
-  },
-];
-
+    // سيرفر TURN: بيوصّل الصوت لما شبكة حد من الطلاب أو الفون يمنع الاتصال المباشر.
+    // البيانات من حساب Metered: لو عملت Credential جديد غيّر username و credential هنا
+    const VOICE_TURN_SERVERS = [
+      {
+        urls: [
+          "turn:standard.relay.metered.ca:80",
+          "turn:standard.relay.metered.ca:80?transport=tcp",
+          "turn:standard.relay.metered.ca:443",
+          "turns:standard.relay.metered.ca:443?transport=tcp"
+        ],
+        username: "37215ed936b33cba27e95356",
+        credential: "d2JJ8gH+aNf6yyTX"
+      }
     ];
 
     let fb = null; // Holds Firebase SDK functions & instances once loaded
@@ -1085,6 +1068,7 @@
     let voiceClockOffset = null;         // server clock minus this device's clock (devices can be minutes off)
     let voiceNegCounter = 0;
     let voiceIceServers = null;
+    let voiceTurnRefused = false;        // the TURN server rejected the username/password
     let voiceLocalStream = null;
     let voiceMicMeter = null;            // { analyser, data, source }
     let voiceLinks = new Map();          // peerId -> { id, session, neg, pc, up, fails, timer, ... }
@@ -3101,6 +3085,13 @@ service cloud.firestore {
         }, 250);
       };
 
+      pc.onicecandidateerror = (e) => {
+        if (/^turn/.test(e.url || "") && (e.errorCode === 401 || e.errorCode === 403)) {
+          voiceTurnRefused = true;
+          console.warn("TURN server refused the username/password:", e.errorCode, e.errorText);
+        }
+      };
+
       pc.ontrack = (e) => {
         if (link.pc === pc) attachRemoteAudio(link.id, e.streams[0] || new MediaStream([e.track]));
       };
@@ -3146,7 +3137,7 @@ service cloud.firestore {
       if (!pc) return link.failCode || "S";
       const kinds = (d) => [...new Set(Array.from((d?.sdp || "").matchAll(/ typ (\w)/g), (m) => m[1]))].join("") || "0";
       const stage = err ? `S:${err.name || "Error"}` : (pc.remoteDescription ? "N" : "A");
-      return `${stage}-${kinds(pc.localDescription)}-${kinds(pc.remoteDescription)}${VOICE_TURN_SERVERS.length ? "-T" : ""}`;
+      return `${stage}-${kinds(pc.localDescription)}-${kinds(pc.remoteDescription)}${VOICE_TURN_SERVERS.length ? (voiceTurnRefused ? "-T401" : "-T") : ""}`;
     }
 
     function failVoiceAttempt(link, err = null) {
@@ -3715,6 +3706,7 @@ service cloud.firestore {
         const code = `(كود: ${failed[0].code})`;
         if (failed[0].code.startsWith("A")) return { text: `${names} لم يرد على الاتصال — اطلب منه تحديث الصفحة ودخول الصوت مرة أخرى ${code}` };
         if (failed[0].code.startsWith("S")) return { text: `حدث خطأ أثناء تجهيز المكالمة مع ${names} — حدّثوا الصفحة على الجهازين ${code}` };
+        if (voiceTurnRefused) return { text: `بيانات سيرفر TURN غير صحيحة — راجع VOICE_TURN_SERVERS في ملف index.html ${code}` };
         return {
           text: `لا يوجد طريق للصوت بينك وبين ${names}. على هاتف أندرويد: الإعدادات ← التطبيقات ← Chrome ← الأذونات ← الأجهزة القريبة ← السماح، ثم أعد فتح Chrome. وأوقفوا أي VPN ${code}`
         };
